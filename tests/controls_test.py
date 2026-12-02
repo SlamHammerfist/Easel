@@ -178,6 +178,32 @@ v.cancel_transform()
 win._save_tool_settings()
 check(win.settings.value("tools/keep_aspect") in (False, "false"), "lock saved")
 
+# the options bar keeps one height, so the canvas doesn't jump when tools change
+from easel.app import TOOLS
+
+
+def canvas_top():
+    for _ in range(3):
+        app.processEvents()
+    return v.mapTo(win, v.rect().topLeft()).y(), v.viewport().height()
+
+
+for theme in range(2):
+    seen = set()
+    for t in TOOLS:
+        win.set_tool(t)
+        seen.add(canvas_top())
+    win.set_tool("move")
+    v.begin_transform()
+    seen.add(canvas_top())
+    v.cancel_transform()
+    win.set_tool("text")
+    v.begin_text(QPointF(50, 50))
+    seen.add(canvas_top())
+    v.cancel_text()
+    check(len(seen) == 1, f"canvas stays put across tools (theme {theme}): {sorted(seen)}")
+    win.toggle_theme()
+
 v.viewport().repaint()
 check(not ERRORS, ERRORS)
 for i in range(win.tabs.count()):

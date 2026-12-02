@@ -721,6 +721,33 @@ class MainWindow(QMainWindow):
         self._build_options()
 
     def _build_options(self):
+        self._fill_options()
+        self._steady_options_height()
+
+    def _steady_options_height(self):
+        """Keep the options bar one height for every tool, so the canvas doesn't jump when tools change.
+        The height is the tallest control any tool can put there, measured with the current theme."""
+        key = self.styleSheet()
+        if getattr(self, "_opts_h_key", None) != key:
+            probe = QToolBar(self)
+            probe.setObjectName("optsBar")
+            probe.hide()
+            name = QLabel("Free Transform")
+            name.setObjectName("toolName")
+            for w in (name, QSpinBox(), QSlider(Qt.Horizontal), QComboBox(), QFontComboBox(), QPushButton("Apply"),
+                      QCheckBox("Smooth"), QToolButton()):
+                probe.addWidget(w)
+            probe.ensurePolished()
+            for w in probe.findChildren(QWidget):
+                w.ensurePolished()
+            self._opts_h = probe.sizeHint().height()
+            self._opts_h_key = key
+            probe.deleteLater()
+        bar = self.opts_bar
+        self._opts_h = max(self._opts_h, bar.sizeHint().height())
+        bar.setFixedHeight(self._opts_h)
+
+    def _fill_options(self):
         bar = self.opts_bar
         bar.clear()
         o = self.opts
