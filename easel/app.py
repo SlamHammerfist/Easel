@@ -733,10 +733,17 @@ class MainWindow(QMainWindow):
             sm.setChecked(v.xform["smooth"])
             sm.toggled.connect(lambda on: self.view and self.view.set_transform_smooth(on))
             bar.addWidget(sm)
+            lock = QCheckBox("Keep proportions")
+            lock.setToolTip("Width and height resize together, from corners and edges.\n"
+                            "Hold Shift while dragging to do the opposite.")
+            lock.setChecked(o.keep_aspect)
+            lock.toggled.connect(lambda on: o.set(keep_aspect=on))
+            bar.addWidget(lock)
             bar.addSeparator()
-            l = QLabel("Shift: keep proportions / 15° steps · Alt: from the centre · Ctrl: distort / skew")
+            l = QLabel("Shift: switch proportions / 15° steps · Alt: from the centre · Ctrl: distort / skew")
             l.setToolTip("Drag a corner or edge to resize, outside the box to rotate, inside to move; arrow keys "
-                         "nudge.\nShift keeps proportions (and rotates in 15° steps), Alt resizes from the "
+                         "nudge.\nShift switches Keep proportions for that drag (and rotates in 15° steps), "
+                         "Alt resizes from the "
                          "centre, Ctrl+drag a corner distorts and an edge skews.\nEnter or double-click applies, "
                          "Esc cancels.")
             l.setObjectName("mutedLabel")
@@ -875,7 +882,7 @@ class MainWindow(QMainWindow):
         for key, typ in (("size", int), ("hardness", float), ("opacity", float), ("tolerance", int),
                          ("contiguous", bool), ("sample_merged", bool), ("line_width", int), ("shape_mode", str),
                          ("gradient", str), ("gradient_transparent", bool), ("antialias", bool),
-                         ("show_controls", bool)):
+                         ("show_controls", bool), ("keep_aspect", bool)):
             v = s.value("tools/" + key)
             if v is not None:
                 try:
@@ -890,7 +897,8 @@ class MainWindow(QMainWindow):
     def _save_tool_settings(self):
         o = self.opts
         for key in ("size", "hardness", "opacity", "tolerance", "contiguous", "sample_merged", "line_width",
-                    "shape_mode", "gradient", "gradient_transparent", "antialias", "show_controls"):
+                    "shape_mode", "gradient", "gradient_transparent", "antialias", "show_controls",
+                    "keep_aspect"):
             self.settings.setValue("tools/" + key, getattr(o, key))
         self.settings.setValue("tools/primary", o.primary.name())
         self.settings.setValue("tools/secondary", o.secondary.name())

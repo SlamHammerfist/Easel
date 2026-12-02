@@ -46,7 +46,8 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
 - 13 blend modes: Normal, Multiply, Screen, Overlay, Darken, Lighten, Color Dodge/Burn, Hard/Soft Light,
   Difference, Exclusion, Linear Dodge (Add)
 - **Free Transform** (Ctrl+T): handles on the canvas to move, resize, rotate, skew and distort (perspective) the
-  layer, the selected pixels or a layer mask. Shift keeps proportions and rotates in 15° steps, Alt resizes from
+  layer, the selected pixels or a layer mask. *Keep proportions* (or Shift, which switches it for one drag) resizes
+  width and height together from corners and edges; Shift rotates in 15° steps, Alt resizes from
   the centre, Ctrl+drag a corner distorts; Enter applies, Esc cancels. Numeric Transform… takes exact values.
   Or turn on the Move tool's *Show Transform Controls* and drag a handle directly
 - Merge down, merge visible, flatten, layer via cut, flip & rotate layer

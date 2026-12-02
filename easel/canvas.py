@@ -44,6 +44,7 @@ class ToolOptions(QObject):
         self.gradient_transparent = False
         self.antialias = True
         self.show_controls = False      # Move tool: box with transform handles around the content
+        self.keep_aspect = False        # Free Transform: width and height scale together (Shift flips it)
 
     def set(self, **kw):
         for k, v in kw.items():
@@ -1408,7 +1409,8 @@ class CanvasView(QAbstractScrollArea):
                     quad[k] = q0[k] + delta
                 x["quad"] = quad
             else:
-                x["quad"] = _scale_quad(q0, self.HANDLE_PARAMS[i], d["start"], pt, shift and i < 4, alt) or q0
+                keep = shift != self.opts.keep_aspect
+                x["quad"] = _scale_quad(q0, self.HANDLE_PARAMS[i], d["start"], pt, keep, alt) or q0
         self._preview_transform()
 
     def nudge_transform(self, dx, dy):
@@ -1487,7 +1489,12 @@ def _scale_quad(q0, handle, start, pt, keep_aspect, from_centre):
     fx = (ns - ax) / (hs - ax) if hs != ax else 1.0
     fy = (nt - ay) / (ht - ay) if ht != ay else 1.0
     if keep_aspect:
-        fx = fy = fx if abs(fx) >= abs(fy) else fy
+        if hs == ax:      # top / bottom edge: the width follows, centred
+            fx, ax = fy, 0.5
+        elif ht == ay:    # left / right edge: the height follows, centred
+            fy, ay = fx, 0.5
+        else:
+            fx = fy = fx if abs(fx) >= abs(fy) else fy
     if abs(fx) < 1e-3 or abs(fy) < 1e-3:
         return None
     out = []

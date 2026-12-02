@@ -132,6 +132,48 @@ check(v._controls_rect() is None, "brush shows no box")
 win._save_tool_settings()
 check(win.settings.value("tools/show_controls") in (True, "true"), "saved")
 
+# "Keep proportions": width and height scale together from corners and edges; Shift frees them
+from easel.canvas import _scale_quad
+sq = [QPointF(0, 0), QPointF(100, 0), QPointF(100, 50), QPointF(0, 50)]
+q = _scale_quad(sq, (0.5, 1), QPointF(50, 50), QPointF(50, 100), True, False)
+check(near(q[0], QPointF(-50, 0)) and near(q[2], QPointF(150, 100)), f"bottom edge, locked {q}")
+q = _scale_quad(sq, (1, 0.5), QPointF(100, 25), QPointF(150, 25), True, False)
+check(near(q[0], QPointF(0, -12.5)) and near(q[2], QPointF(150, 62.5)), f"right edge, locked {q}")
+q = _scale_quad(sq, (0.5, 1), QPointF(50, 50), QPointF(50, 100), False, False)
+check(near(q[0], QPointF(0, 0)) and near(q[2], QPointF(100, 100)), f"bottom edge, free {q}")
+
+win.set_tool("move")
+check(win.opts.show_controls, "controls still on")
+r = v._controls_rect()
+w0, h0 = r.width(), r.height()
+win.opts.set(keep_aspect=True)
+# corner dragged mostly sideways still scales the height to match
+drag(v, r.bottomRight().toTuple(), (r.right() + 40, r.bottom() + 2))
+lockbox = [c for c in win.opts_bar.findChildren(QCheckBox) if c.text() == "Keep proportions"]
+check(lockbox and lockbox[0].isChecked(), "lock shown, on, in the Free Transform bar")
+q = v.xform["quad"]
+sw, sh = (q[1].x() - q[0].x()) / w0, (q[3].y() - q[0].y()) / h0
+check(abs(sw - sh) < 0.01 and sw > 1.1, f"locked corner: {sw:.3f} x {sh:.3f}")
+v.cancel_transform()
+# an edge resizes both
+r = v._controls_rect()
+drag(v, (r.center().x(), r.bottom()), (r.center().x(), r.bottom() + 30))
+q = v.xform["quad"]
+sw, sh = (q[1].x() - q[0].x()) / w0, (q[3].y() - q[0].y()) / h0
+check(abs(sw - sh) < 0.01 and sh > 1.1, f"locked edge: {sw:.3f} x {sh:.3f}")
+v.cancel_transform()
+# Shift frees it for one drag
+r = v._controls_rect()
+drag(v, r.bottomRight().toTuple(), (r.right() + 40, r.bottom() + 2), mods=Qt.ShiftModifier)
+q = v.xform["quad"]
+sw, sh = (q[1].x() - q[0].x()) / w0, (q[3].y() - q[0].y()) / h0
+check(sw > 1.1 and abs(sh - 1) < 0.1, f"Shift frees it: {sw:.3f} x {sh:.3f}")
+lockbox[0].setChecked(False)
+check(not win.opts.keep_aspect, "unticking turns it off")
+v.cancel_transform()
+win._save_tool_settings()
+check(win.settings.value("tools/keep_aspect") in (False, "false"), "lock saved")
+
 v.viewport().repaint()
 check(not ERRORS, ERRORS)
 for i in range(win.tabs.count()):
