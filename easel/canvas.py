@@ -43,6 +43,7 @@ class ToolOptions(QObject):
         self.gradient = "linear"        # linear | radial | conical | reflected
         self.gradient_transparent = False
         self.antialias = True
+        self.show_controls = False      # Move tool: box with transform handles around the content
 
     def set(self, **kw):
         for k, v in kw.items():
@@ -133,6 +134,7 @@ class CanvasView(QAbstractScrollArea):
         self.text_preview = None      # (QImage, QPointF) while the Text dialog is open
         self.xform = None             # free transform in progress (see begin_transform)
         self._xform_internal = False
+        self._controls_cache = None   # (key, doc rect) of the Move tool's transform controls
         self.setFrameShape(QAbstractScrollArea.NoFrame)
         self.viewport().setMouseTracking(True)
         self.viewport().setAttribute(Qt.WA_OpaquePaintEvent)
@@ -153,6 +155,7 @@ class CanvasView(QAbstractScrollArea):
         self.viewport().update()
 
     def _layers_changed(self):
+        self._controls_cache = None
         x = self.xform
         if x is not None and not self._xform_internal and (
                 x["layer"] >= len(self.doc.layers) or self.doc.active != x["layer"]
@@ -160,6 +163,7 @@ class CanvasView(QAbstractScrollArea):
             self.cancel_transform("Free Transform was cancelled because the layer changed.")
 
     def _doc_changed(self, rect):
+        self._controls_cache = None
         if self.xform is not None and not self._xform_internal:
             # the document changed underneath (undo, history, another command): the preview is stale
             self.cancel_transform("Free Transform was cancelled because the image changed.")
@@ -180,6 +184,7 @@ class CanvasView(QAbstractScrollArea):
         self.fit()
 
     def _selection_changed(self):
+        self._controls_cache = None
         if self.doc.selection is not None:
             if not self.ant_timer.isActive():
                 self.ant_timer.start()
@@ -354,6 +359,10 @@ class CanvasView(QAbstractScrollArea):
             self._ants(p, path)
         if self.xform is not None:
             self._paint_transform_box(p)
+        else:
+            q = self._controls_quad()
+            if q is not None:
+                self._paint_box(p, q, centre=False)
         # selection being drawn
         if d.get("kind") == "select" and d.get("path") is not None:
             self._ants(p, tr.map(d["path"]))
@@ -422,7 +431,13 @@ class CanvasView(QAbstractScrollArea):
                 p.drawLine(c + QPointF(0, 3), c + QPointF(0, 8))
 
     def _paint_transform_box(self, p):
-        q = QPolygonF(self._xform_view_quad())
+        self._paint_box(p, self._xform_view_quad())
+        if self.drag is not None and self.drag.get("kind") == "xform" and self.mouse_doc is not None:
+            self._label(p, self.view_transform().map(self.mouse_doc) + QPointF(16, 16), self.transform_info())
+
+    def _paint_box(self, p, quad, centre=True):
+        """A transform box with its eight handles; `quad` is in view coordinates."""
+        q = QPolygonF(quad)
         p.save()
         p.setRenderHint(QPainter.Antialiasing)
         p.setBrush(Qt.NoBrush)
@@ -430,19 +445,18 @@ class CanvasView(QAbstractScrollArea):
         p.drawPolygon(q)
         p.setPen(QPen(QColor(theme.current["accent"]), 1.4))
         p.drawPolygon(q)
-        for h in self._xform_handles():
+        for h in _quad_handles(quad):
             r = QRectF(h.x() - 4.5, h.y() - 4.5, 9, 9)
             p.setPen(QPen(QColor(theme.current["accent"]), 1.4))
             p.setBrush(QColor("white"))
             p.drawRect(r)
-        c = sum(q, QPointF()) / 4
-        p.setPen(QPen(QColor(0, 0, 0, 140), 3))
-        p.drawEllipse(c, 3.5, 3.5)
-        p.setPen(QPen(QColor("white"), 1.2))
-        p.drawEllipse(c, 3.5, 3.5)
+        if centre:
+            c = sum(quad, QPointF()) / 4
+            p.setPen(QPen(QColor(0, 0, 0, 140), 3))
+            p.drawEllipse(c, 3.5, 3.5)
+            p.setPen(QPen(QColor("white"), 1.2))
+            p.drawEllipse(c, 3.5, 3.5)
         p.restore()
-        if self.drag is not None and self.drag.get("kind") == "xform" and self.mouse_doc is not None:
-            self._label(p, self.view_transform().map(self.mouse_doc) + QPointF(16, 16), self.transform_info())
 
     def _label(self, p, at, text):
         f = p.font()
@@ -475,6 +489,14 @@ class CanvasView(QAbstractScrollArea):
             self.viewport().setCursor(self._xform_cursor(QPointF(pos)))
             return
         tool = self.tool
+        if tool == "move" and not pressed and self.opts.show_controls:
+            pos = QPointF(self.viewport().mapFromGlobal(QCursor.pos()))
+            hit = self._controls_hit(pos)
+            if hit is not None:
+                q = self._controls_quad()
+                self.viewport().setCursor(_rotate_cursor() if hit == "rotate" else
+                                          _handle_cursor(_quad_handles(q)[hit], q))
+                return
         cur = {
             "hand": Qt.ClosedHandCursor if pressed else Qt.OpenHandCursor,
             "move": Qt.SizeAllCursor,
@@ -617,7 +639,10 @@ class CanvasView(QAbstractScrollArea):
         elif tool in SHAPE_TOOLS:
             self.drag = {"kind": "shape", "start": pt, "end": pt, "base": QImage(self.doc.target)}
         elif tool == "move":
-            self._begin_move(pt)
+            if self._controls_hit(pos) is not None and self.begin_transform():
+                self._xform_press(pos, pt, mods)
+            else:
+                self._begin_move(pt)
         elif tool == "crop":
             self.drag = {"kind": "crop", "start": self._clamp(pt)}
             self.crop_rect = None
@@ -640,6 +665,8 @@ class CanvasView(QAbstractScrollArea):
         if d is None:
             if self.xform is not None and self.tool != "hand":
                 self.viewport().setCursor(self._xform_cursor(pos))
+            elif self.tool == "move" and self.opts.show_controls:
+                self._update_cursor()
             elif self.tool in SIZE_TOOLS or self.tool == "clone":
                 self.viewport().update()
             return
@@ -1276,9 +1303,58 @@ class CanvasView(QAbstractScrollArea):
 
     def _xform_handles(self):
         """Handle positions in view coordinates, in HANDLE_PARAMS order."""
-        q = self._xform_view_quad()
-        mids = [(q[0] + q[1]) / 2, (q[1] + q[2]) / 2, (q[2] + q[3]) / 2, (q[3] + q[0]) / 2]
-        return q + mids
+        return _quad_handles(self._xform_view_quad())
+
+    # The Move tool's "Show Transform Controls": a box around what Free Transform would take. Dragging one of
+    # its handles (or just outside a corner, to rotate) starts Free Transform there; inside it moves as usual.
+    def _controls_rect(self):
+        if not (self.tool == "move" and self.opts.show_controls and self.xform is None
+                and self.crop_rect is None):
+            return None
+        d = self.drag
+        if d is not None and d.get("kind") != "move":
+            return None
+        doc = self.doc
+        if not doc.layer.visible:
+            return None
+        key = (doc.active, doc.editing_mask, doc.selection is not None)
+        if self._controls_cache is None or self._controls_cache[0] != key:
+            if doc.selection is not None:
+                r = QRectF(doc.selection_bounds())
+            elif doc.editing_mask:
+                r = QRectF(doc.rect)
+            else:
+                b = ops.bbox(ops.to_array(doc.target)[..., 3] > 0)
+                r = QRectF(QRect(*b)) if b is not None else QRectF()
+            self._controls_cache = (key, r)
+        r = self._controls_cache[1]
+        if r.isEmpty():
+            return None
+        if d is not None:
+            r = r.translated(QPointF(d["delta"]))
+        return r
+
+    def _controls_quad(self):
+        r = self._controls_rect()
+        if r is None:
+            return None
+        tr = self.view_transform()
+        return [tr.map(c) for c in (r.topLeft(), r.topRight(), r.bottomRight(), r.bottomLeft())]
+
+    def _controls_hit(self, pos):
+        """Handle index, 'rotate' (just outside a corner) or None for a view position."""
+        if self.drag is not None:
+            return None
+        q = self._controls_quad()
+        if q is None:
+            return None
+        for i, h in enumerate(_quad_handles(q)):
+            if abs(h.x() - pos.x()) <= 7 and abs(h.y() - pos.y()) <= 7:
+                return i
+        if not QPolygonF(q).containsPoint(pos, Qt.OddEvenFill) and \
+                any(QLineF(c, pos).length() <= 22 for c in q):
+            return "rotate"
+        return None
 
     def _xform_hit(self, pos):
         """'handle', index | 'move' | 'rotate' for a view position."""
@@ -1295,10 +1371,7 @@ class CanvasView(QAbstractScrollArea):
             return Qt.SizeAllCursor
         if kind == "rotate":
             return _rotate_cursor()
-        h = self._xform_handles()[i]
-        c = QPolygonF(self._xform_view_quad()).boundingRect().center()
-        ang = math.degrees(math.atan2(-(h.y() - c.y()), h.x() - c.x())) % 180
-        return [Qt.SizeHorCursor, Qt.SizeBDiagCursor, Qt.SizeVerCursor, Qt.SizeFDiagCursor][int(((ang + 22.5) % 180) // 45)]
+        return _handle_cursor(self._xform_handles()[i], self._xform_view_quad())
 
     def _xform_press(self, pos, pt, mods):
         x = self.xform
@@ -1426,6 +1499,17 @@ def _scale_quad(q0, handle, start, pt, keep_aspect, from_centre):
 
 
 _rot_cursor = []
+
+
+def _quad_handles(q):
+    """Corners then edge midpoints (HANDLE_PARAMS order) of a four-point quad."""
+    return list(q) + [(q[0] + q[1]) / 2, (q[1] + q[2]) / 2, (q[2] + q[3]) / 2, (q[3] + q[0]) / 2]
+
+
+def _handle_cursor(h, quad):
+    c = QPolygonF(quad).boundingRect().center()
+    ang = math.degrees(math.atan2(-(h.y() - c.y()), h.x() - c.x())) % 180
+    return [Qt.SizeHorCursor, Qt.SizeBDiagCursor, Qt.SizeVerCursor, Qt.SizeFDiagCursor][int(((ang + 22.5) % 180) // 45)]
 
 
 def _rotate_cursor():

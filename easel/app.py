@@ -846,7 +846,9 @@ class MainWindow(QMainWindow):
             bar.addSeparator()
             hint("Drag a box (Shift for a square), then press Enter or double-click.")
         elif tool == "move":
-            hint("Drag to move the current layer, or the selected pixels. Arrow keys nudge (Shift: 10 px).")
+            check("Show Transform Controls", o.show_controls, lambda v: o.set(show_controls=v))
+            bar.addSeparator()
+            hint("Drag to move the layer or the selected pixels; drag a handle to transform. Arrows nudge.")
         elif tool == "eyedropper":
             hint("Click: foreground colour.  Alt+click: background colour.  Samples all visible layers.")
         elif tool == "text":
@@ -872,7 +874,8 @@ class MainWindow(QMainWindow):
         o = self.opts
         for key, typ in (("size", int), ("hardness", float), ("opacity", float), ("tolerance", int),
                          ("contiguous", bool), ("sample_merged", bool), ("line_width", int), ("shape_mode", str),
-                         ("gradient", str), ("gradient_transparent", bool), ("antialias", bool)):
+                         ("gradient", str), ("gradient_transparent", bool), ("antialias", bool),
+                         ("show_controls", bool)):
             v = s.value("tools/" + key)
             if v is not None:
                 try:
@@ -887,7 +890,7 @@ class MainWindow(QMainWindow):
     def _save_tool_settings(self):
         o = self.opts
         for key in ("size", "hardness", "opacity", "tolerance", "contiguous", "sample_merged", "line_width",
-                    "shape_mode", "gradient", "gradient_transparent", "antialias"):
+                    "shape_mode", "gradient", "gradient_transparent", "antialias", "show_controls"):
             self.settings.setValue("tools/" + key, getattr(o, key))
         self.settings.setValue("tools/primary", o.primary.name())
         self.settings.setValue("tools/secondary", o.secondary.name())

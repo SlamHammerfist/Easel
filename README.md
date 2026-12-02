@@ -47,7 +47,8 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
   Difference, Exclusion, Linear Dodge (Add)
 - **Free Transform** (Ctrl+T): handles on the canvas to move, resize, rotate, skew and distort (perspective) the
   layer, the selected pixels or a layer mask. Shift keeps proportions and rotates in 15° steps, Alt resizes from
-  the centre, Ctrl+drag a corner distorts; Enter applies, Esc cancels. Numeric Transform… takes exact values
+  the centre, Ctrl+drag a corner distorts; Enter applies, Esc cancels. Numeric Transform… takes exact values.
+  Or turn on the Move tool's *Show Transform Controls* and drag a handle directly
 - Merge down, merge visible, flatten, layer via cut, flip & rotate layer
 - **Layer masks**: hide parts of a layer without erasing them. Paint black to hide and white to show (grey
   for partly); every brush, fill, gradient, filter and adjustment works on the mask. Start from the selection
@@ -111,6 +112,7 @@ existing installs take the full installer instead.
 .\.venv\Scripts\python tests\smoke_test.py         # the editor
 .\.venv\Scripts\python tests\mask_test.py          # layer masks
 .\.venv\Scripts\python tests\transform_test.py     # free transform
+.\.venv\Scripts\python tests\controls_test.py      # the Move tool's transform controls
 .\.venv\Scripts\python tests\updater_test.py       # update checks and downloads, against a local fake GitHub
 .\.venv\Scripts\python tests\update_apply_test.py  # the real update helper on a copy of dist\EaselApp
 ```
