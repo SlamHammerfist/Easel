@@ -117,8 +117,8 @@ assert win.opts.primary.red() > 200
 # adjustments / filters (direct)
 arr = ops.to_array(doc.flattened())
 for key, (title, fn, params, checks) in ADJUSTMENTS.items():
-    kw = {p[0]: p[4] for p in params}
-    kw.update({c[0]: c[2] for c in checks})
+    kw = {p[0]: p[4] for p in params or []}
+    kw.update({c[0]: c[2] for c in checks or []})
     t0 = time.time(); out = fn(arr, **kw); assert out.shape == arr.shape and out.dtype == arr.dtype, key
 for key, (title, fn) in INSTANT.items():
     out = fn(arr); assert out.shape == arr.shape, key
@@ -142,8 +142,7 @@ win.trim()
 win.set_tool("text")
 from easel import dialogs as dlg
 from easel import text as textlib
-td = dlg.TextDialog(win, textlib.default_info("black"))
-td.edit.setPlainText("Hello"); assert td.render() is not None
+assert textlib.render(dict(textlib.default_info("black"), text="Hello")) is not None
 
 # save / load ORA and PNG
 doc.add_layer(); win.set_tool("brush"); drag(v, (5, 5), (50, 50))
@@ -198,7 +197,7 @@ accept_modal(lambda w: w.w.setValue(200)); win.image_size(); assert doc.width ==
 accept_modal(lambda w: w.w.setValue(260)); win.canvas_size(); assert doc.width == 260
 n = len(doc.layers)
 accept_modal(lambda w: w.angle.setValue(30)); win.transform(); assert len(doc.layers) == n
-accept_modal(lambda w: w.edit.setPlainText("Hi there")); win.add_text(QPointF(10, 10))
+win.set_tool("text"); v.begin_text(QPointF(10, 10)); v.text_edit.insert("Hi there"); v.commit_text()
 assert len(doc.layers) == n + 1 and doc.layer.name.startswith("Text")
 win.set_theme("dark"); win.set_theme("light")
 win.grab().save(os.path.join(tmp, "shot.png"))

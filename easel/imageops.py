@@ -141,12 +141,58 @@ def levels(arr, in_black=0, in_white=255, gamma=1.0, out_black=0, out_white=255)
     return out
 
 
-def curves(arr, points):
-    """points: sorted [(in, out)] 0..255, monotone piecewise-linear."""
-    xs, ys = zip(*points)
-    lut = np.clip(np.interp(np.arange(256), xs, ys) + 0.5, 0, 255).astype(np.uint8)
+IDENTITY_CURVE = [(0, 0), (255, 255)]
+
+
+def curve_values(points):
+    """A smooth curve through `points` [(in, out)] 0..255 -> 256 float outputs.
+
+    Monotone cubic (Fritsch-Carlson) interpolation: smooth like Photoshop's curves, but it never overshoots
+    between points, so a gentle S-curve can't bend past black or white. Left of the first point and right
+    of the last the output stays flat."""
+    pts = sorted((float(x), float(y)) for x, y in points)
+    xs, ys = [], []
+    for x, y in pts:          # one point per input value
+        if xs and x <= xs[-1]:
+            ys[-1] = y
+            continue
+        xs.append(x)
+        ys.append(y)
+    xs, ys = np.array(xs), np.array(ys)
+    x = np.arange(256, dtype=np.float64)
+    if len(xs) == 1:
+        return np.full(256, ys[0])
+    h = np.diff(xs)
+    d = np.diff(ys) / h
+    n = len(xs)
+    m = np.empty(n)
+    m[0], m[-1] = d[0], d[-1]
+    for k in range(1, n - 1):
+        if d[k - 1] * d[k] <= 0:
+            m[k] = 0.0
+        else:
+            w1, w2 = 2 * h[k] + h[k - 1], h[k] + 2 * h[k - 1]
+            m[k] = (w1 + w2) / (w1 / d[k - 1] + w2 / d[k])
+    xc = np.clip(x, xs[0], xs[-1])
+    i = np.clip(np.searchsorted(xs, xc, side="right") - 1, 0, n - 2)
+    t = (xc - xs[i]) / h[i]
+    t2, t3 = t * t, t * t * t
+    return ((2 * t3 - 3 * t2 + 1) * ys[i] + (t3 - 2 * t2 + t) * h[i] * m[i]
+            + (-2 * t3 + 3 * t2) * ys[i + 1] + (t3 - t2) * h[i] * m[i + 1])
+
+
+def curve_lut(points):
+    return np.clip(curve_values(points) + 0.5, 0, 255).astype(np.uint8)
+
+
+def curves(arr, rgb=None, red=None, green=None, blue=None):
+    """Tone curves: `rgb` applies to all three channels, then `red` / `green` / `blue` to their own.
+    Each is a list of (in, out) points 0..255 (None = unchanged)."""
+    base = curve_lut(rgb or IDENTITY_CURVE)
     out = arr.copy()
-    out[..., :3] = lut[arr[..., :3]]
+    for c, pts in enumerate((red, green, blue)):
+        lut = base if not pts else curve_lut(pts)[base]
+        out[..., c] = lut[arr[..., c]]
     return out
 
 

@@ -5,10 +5,11 @@ import time
 
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSettings, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import (
-    QAction, QActionGroup, QColor, QDesktopServices, QGuiApplication, QImage, QKeySequence, QPainter, QTransform,
+    QAction, QActionGroup, QColor, QDesktopServices, QFont, QGuiApplication, QImage, QKeySequence, QPainter,
+    QTransform,
 )
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QListWidget,
+    QApplication, QCheckBox, QColorDialog, QComboBox, QFileDialog, QFontComboBox, QFrame, QHBoxLayout, QInputDialog, QLabel, QListWidget,
     QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton, QSlider, QSpinBox, QSplitter, QStackedWidget,
     QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget, QSizePolicy,
 )
@@ -66,6 +67,7 @@ ADJUSTMENTS = {
                [("in_black", "Input black", 0, 254, 0, 0), ("in_white", "Input white", 1, 255, 255, 0),
                 ("gamma", "Midtones (gamma)", 0.1, 5.0, 1.0, 2), ("out_black", "Output black", 0, 255, 0, 0),
                 ("out_white", "Output white", 0, 255, 255, 0)], []),
+    "curves": ("Curves", ops.curves, None, None),          # its own dialog (dialogs.CurvesDialog)
     "exposure": ("Exposure", ops.exposure,
                  [("stops", "Exposure (stops)", -5.0, 5.0, 0.0, 2), ("gamma", "Gamma", 0.1, 5.0, 1.0, 2)], []),
     "hue": ("Hue / Saturation", ops.hue_saturation,
@@ -233,7 +235,11 @@ class MainWindow(QMainWindow):
 
     def _settle_transform(self, action):
         v = self.view
-        if v is not None and v.xform is not None and action not in getattr(self, "_view_actions", ()):
+        if v is None or action in getattr(self, "_view_actions", ()):
+            return
+        if v.text_edit is not None:
+            v.commit_text()
+        if v.xform is not None:
             v.apply_transform()
 
     def _need_doc(fn):
@@ -319,7 +325,7 @@ class MainWindow(QMainWindow):
         self.act_sel_feather = A("&Feather…", self.feather_selection, "Shift+F6")
         # adjustments / filters
         self.adjust_actions = {}
-        shortcuts = {"brightness": None, "levels": "Ctrl+L", "hue": "Ctrl+U", "balance": "Ctrl+B"}
+        shortcuts = {"brightness": None, "levels": "Ctrl+L", "curves": "Ctrl+M", "hue": "Ctrl+U", "balance": "Ctrl+B"}
         for key, (title, *_rest) in ADJUSTMENTS.items():
             self.adjust_actions[key] = A(title + "…", lambda k=key: self.adjust(k), shortcuts.get(key))
         inst_short = {"invert": "Ctrl+I", "desaturate": "Ctrl+Shift+U", "auto_levels": "Ctrl+Shift+L"}
@@ -401,7 +407,7 @@ class MainWindow(QMainWindow):
         e.addActions([self.act_fill_fg, self.act_fill_bg, self.act_stroke])
         i = m.addMenu("&Image")
         adj = i.addMenu("&Adjustments")
-        for k in ("brightness", "levels", "exposure", None, "hue", "balance", "vibrance", None, "auto_levels",
+        for k in ("brightness", "levels", "curves", "exposure", None, "hue", "balance", "vibrance", None, "auto_levels",
                   "desaturate", "sepia", "invert", None, "threshold", "posterize"):
             adj.addSeparator() if k is None else adj.addAction(self.adjust_actions[k])
         i.addSeparator()
@@ -869,7 +875,7 @@ class MainWindow(QMainWindow):
         elif tool == "eyedropper":
             hint("Click: foreground colour.  Alt+click: background colour.  Samples all visible layers.")
         elif tool == "text":
-            hint("Click to add text, or click existing text to edit it.")
+            self._build_text_options(bar)
         elif tool in ("hand", "zoom"):
             for text, fn in (("100%", self.act_actual.trigger), ("Fit", self.act_fit.trigger)):
                 b = QPushButton(text)
@@ -892,7 +898,9 @@ class MainWindow(QMainWindow):
         for key, typ in (("size", int), ("hardness", float), ("opacity", float), ("tolerance", int),
                          ("contiguous", bool), ("sample_merged", bool), ("line_width", int), ("shape_mode", str),
                          ("gradient", str), ("gradient_transparent", bool), ("antialias", bool),
-                         ("show_controls", bool), ("keep_aspect", bool)):
+                         ("show_controls", bool), ("keep_aspect", bool), ("text_family", str),
+                         ("text_size", int), ("text_bold", bool), ("text_italic", bool), ("text_align", str),
+                         ("text_aa", bool)):
             v = s.value("tools/" + key)
             if v is not None:
                 try:
@@ -908,7 +916,7 @@ class MainWindow(QMainWindow):
         o = self.opts
         for key in ("size", "hardness", "opacity", "tolerance", "contiguous", "sample_merged", "line_width",
                     "shape_mode", "gradient", "gradient_transparent", "antialias", "show_controls",
-                    "keep_aspect"):
+                    "keep_aspect", "text_family", "text_size", "text_bold", "text_italic", "text_align", "text_aa"):
             self.settings.setValue("tools/" + key, getattr(o, key))
         self.settings.setValue("tools/primary", o.primary.name())
         self.settings.setValue("tools/secondary", o.secondary.name())
@@ -923,7 +931,8 @@ class MainWindow(QMainWindow):
         v.tool_hint.connect(self.hint)
         v.crop_state.connect(self._crop_state)
         v.transform_state.connect(lambda on, v=v: v is self.view and self._build_options())
-        v.text_requested.connect(self.add_text)
+        v.text_state.connect(lambda on, v=v: v is self.view and QTimer.singleShot(0, self._build_options))
+        doc.layers_changed.connect(lambda v=v: v is self.view and self._text_bar_check())
         doc.dirty_changed.connect(lambda d, v=v: self._update_tab_title(v))
         doc.notice.connect(lambda msg, v=v: v is self.view and self.hint(msg))
         doc.history_changed.connect(self._update_actions)
@@ -1021,6 +1030,10 @@ class MainWindow(QMainWindow):
 
     def _undo(self):
         v = self.view
+        if v and v.text_edit is not None:
+            if v.text_edit.undo():
+                v._text_updated()
+            return
         if v and v.xform is not None:
             v.cancel_transform()
             return
@@ -1033,6 +1046,10 @@ class MainWindow(QMainWindow):
 
     def _redo(self):
         v = self.view
+        if v and v.text_edit is not None:
+            if v.text_edit.redo():
+                v._text_updated()
+            return
         if v and (v.drag is not None or v.xform is not None):
             return
         self.doc.redo()
@@ -1246,6 +1263,8 @@ class MainWindow(QMainWindow):
         if i < 0:
             return True
         v = self.tabs.widget(i)
+        if v.text_edit is not None:
+            v.commit_text()
         if not self._confirm_close(v):
             return False
         self.tabs.removeTab(i)
@@ -1484,7 +1503,7 @@ class MainWindow(QMainWindow):
             return
         arr, mask = tgt
         v = self.view
-        dd = dlg.AdjustDialog(self, title, params, checks)
+        dd = dlg.CurvesDialog(self, arr, mask) if key == "curves" else dlg.AdjustDialog(self, title, params, checks)
         result = {}
 
         def preview(values):
@@ -1642,90 +1661,145 @@ class MainWindow(QMainWindow):
         else:
             v._cancel_preview()
 
-    def text_layer_at(self, pt):
-        """Index of the text layer to edit for a click at `pt`: the active layer if it's a text layer under
-        the click, otherwise the topmost visible one, or None."""
+    @_need_doc
+    def edit_text(self, index=None):
+        """Type into a text layer on the canvas (all of its text selected)."""
         d = self.doc
-        if d is None:
-            return None
-        order = [d.active] + [i for i in reversed(range(len(d.layers))) if i != d.active]
-        for i in order:
-            l = d.layers[i]
-            if l.text is not None and l.visible and textlib.hit(l.text, pt):
-                return i
-        return None
+        index = d.active if index is None else index
+        if d.layers[index].text is None:
+            return
+        if self.tool != "text":
+            self.set_tool("text")
+        self.view.begin_text(index=index, select_all=True)
 
-    def add_text(self, pt):
-        """Text tool click: edit the text layer under the click, or start a new one there."""
+    # the Text tool's options bar: what it shows and changes
+    def _text_source(self):
+        """(info, where) for the options bar: the text being typed, the active text layer, or the
+        settings for new text."""
+        v = self.view
+        if v is not None and v.text_edit is not None:
+            return v.text_edit.info, "editing"
+        if v is not None and v.doc.layer.text is not None:
+            return v.doc.layer.text, "layer"
+        if v is not None:
+            return v.new_text_info(), "new"
+        o = self.opts
+        info = textlib.default_info(o.primary, o.text_family or None, o.text_size)
+        info.update(bold=o.text_bold, italic=o.text_italic, align=o.text_align, aa=o.text_aa)
+        return info, "new"
+
+    def _text_bar_key(self):
+        v = self.view
+        if v is None:
+            return None
+        return (id(v.doc), v.doc.active, v.doc.layer.text is not None, v.text_edit is not None)
+
+    def _text_bar_check(self):
+        # the active layer became / stopped being a text layer: show its settings
+        if self.tool == "text" and getattr(self, "_text_bar_for", None) != self._text_bar_key():
+            QTimer.singleShot(0, self._build_options)
+
+    def text_style(self, refocus=True, **kw):
+        """Apply a setting from the options bar to the text being typed, or to the active text layer, and
+        remember it for new text."""
+        o = self.opts
+        names = {"family": "text_family", "size": "text_size", "bold": "text_bold", "italic": "text_italic",
+                 "align": "text_align", "aa": "text_aa"}
+        for k, val in kw.items():
+            if k in names:
+                setattr(o, names[k], val)
         v = self.view
         if v is None:
             return
-        i = self.text_layer_at(pt)
-        if i is not None:
-            self.edit_text(i)
-            return
-        d = v.doc
-        info = textlib.default_info(self.opts.primary, self.settings.value("text_font"),
-                                    self.settings.value("text_size", 48, type=int))
-        info["matrix"] = QTransform.fromTranslate(round(pt.x()), round(pt.y()))
-        dd = dlg.TextDialog(self, info)
+        if v.text_edit is not None:
+            v.set_text_style(**kw)
+            if refocus:
+                v.setFocus()
+        elif v.doc.layer.text is not None:
+            info = textlib.copy_info(v.doc.layer.text)
+            info.update(kw)
+            if any(info[k] != v.doc.layer.text[k] for k in kw):
+                v.doc.set_text(info, label="Text Style", merge=True)
 
-        def preview():
-            img = dd.render()
-            v.text_preview = (img, QPointF(round(pt.x()), round(pt.y()))) if img is not None else None
-            v.viewport().update()
+    def _text_color(self):
+        info, where = self._text_source()
+        if where == "new":
+            c = QColorDialog.getColor(self.opts.primary, self, "Text Colour")
+            if c.isValid():
+                self.opts.set_color(c)
+        else:
+            c = QColorDialog.getColor(QColor(info["color"]), self, "Text Colour", QColorDialog.ShowAlphaChannel)
+            if c.isValid():
+                self.text_style(color=c.name(QColor.HexArgb))
+        self._build_options()
 
-        dd.preview.connect(preview)
-        ok = dd.exec() == dlg.QDialog.Accepted
-        v.text_preview = None
-        v.viewport().update()
-        if not ok:
-            return
-        new = dd.info()
-        self.settings.setValue("text_font", new["family"])
-        self.settings.setValue("text_size", new["size"])
-        if not new["text"].strip():
-            return
-        d.add_text_layer(new)
-        self.hint("Click the text with the Text tool (or double-click its thumbnail) to edit it.")
-
-    @_need_doc
-    def edit_text(self, index=None):
-        v = self.view
-        d = self.doc
-        index = d.active if index is None else index
-        l = d.layers[index]
-        if l.text is None:
-            return
-        if index != d.active:
-            d.set_active(index)
-        if d.editing_mask:
-            d.set_edit_mask(False)
-        dd = dlg.TextDialog(self, l.text)
-
-        def preview():
-            info = dd.info()
-            v.override = {index: textlib.render_layer(info, d.width, d.height)}
-            v.comp = d.composite(override=v.override)
-            v.viewport().update()
-
-        dd.preview.connect(preview)
-        ok = dd.exec() == dlg.QDialog.Accepted
-        v.override = None
-        v.comp = d.composite()
-        v.viewport().update()
-        if not ok:
-            return
-        new = dd.info()
-        if not new["text"].strip():
-            self.hint("The text is empty, so it wasn't changed. Delete the layer to remove it.")
-            return
-        old = l.text
-        if all(new[k] == old[k] for k in new if k != "matrix"):
-            return
-        self.settings.setValue("text_font", new["family"])
-        self.settings.setValue("text_size", new["size"])
-        d.set_text(new, index)
+    def _build_text_options(self, bar):
+        info, where = self._text_source()
+        self._text_bar_for = self._text_bar_key()
+        font = QFontComboBox()
+        font.setFixedWidth(180)
+        font.setCurrentFont(QFont(info["family"]))
+        font.setToolTip("Font")
+        font.currentFontChanged.connect(lambda f: self.text_style(family=f.family()))
+        bar.addWidget(font)
+        size = QSpinBox()
+        size.setRange(4, 2000)
+        size.setSuffix(" px")
+        size.setValue(int(info["size"]))
+        size.setFixedWidth(84)
+        size.setToolTip("Font size")
+        size.valueChanged.connect(lambda val: self.text_style(refocus=False, size=val))
+        size.editingFinished.connect(lambda: self.view and self.view.text_edit is not None and self.view.setFocus())
+        if self.view is not None:
+            self.view.doc.end_prop_edit()
+        bar.addWidget(size)
+        for key, label, tip in (("bold", "B", "Bold"), ("italic", "I", "Italic")):
+            b = QToolButton()
+            b.setText(label)
+            b.setCheckable(True)
+            b.setChecked(bool(info[key]))
+            b.setToolTip(tip)
+            f = b.font()
+            f.setBold(key == "bold")
+            f.setItalic(key == "italic")
+            b.setFont(f)
+            b.toggled.connect(lambda on, k=key: self.text_style(**{k: on}))
+            bar.addWidget(b)
+        align = QComboBox()
+        for key, label in (("left", "Left"), ("center", "Center"), ("right", "Right")):
+            align.addItem(label, key)
+        align.setCurrentIndex(max(0, align.findData(info["align"])))
+        align.setToolTip("Alignment")
+        align.currentIndexChanged.connect(lambda i, c=align: self.text_style(align=c.currentData()))
+        bar.addWidget(align)
+        col = QToolButton()
+        col.setObjectName("textColor")
+        col.setFixedSize(28, 24)
+        c = QColor(info["color"])
+        col.setStyleSheet(f"QToolButton {{ background: {c.name()}; border: 1px solid #888; border-radius: 4px; }}")
+        col.setToolTip("Text colour (for new text: the foreground colour)" if where == "new" else "Text colour")
+        col.clicked.connect(self._text_color)
+        bar.addWidget(col)
+        aa = QCheckBox("Smooth")
+        aa.setChecked(bool(info["aa"]))
+        aa.setToolTip("Smooth (anti-aliased) edges")
+        aa.toggled.connect(lambda on: self.text_style(aa=on))
+        bar.addWidget(aa)
+        bar.addSeparator()
+        if where == "editing":
+            ok = QPushButton("Done")
+            ok.setToolTip("Finish typing (Esc, Ctrl+Enter or click outside the text)")
+            ok.clicked.connect(lambda: self.view and self.view.commit_text())
+            cancel = QPushButton("Cancel")
+            cancel.setToolTip("Throw away this typing")
+            cancel.clicked.connect(lambda: self.view and self.view.cancel_text())
+            bar.addWidget(ok)
+            bar.addWidget(cancel)
+        else:
+            l = QLabel("Click to add text, or click text to edit it." if where == "new"
+                       else "Changes apply to the selected text layer. Click its text to type.")
+            l.setObjectName("mutedLabel")
+            bar.addWidget(l)
 
     # ------------------------------------------------------------ view
     def toggle_grid(self):
@@ -1752,7 +1826,7 @@ class MainWindow(QMainWindow):
             ("Layers", "Ctrl+Shift+N new · Ctrl+J duplicate · Ctrl+Shift+J layer via cut · Ctrl+E merge down · "
                        "Ctrl+Shift+E merge visible · Ctrl+[ / ] move · Ctrl+T free transform · F2 rename · "
                        "Ctrl+\\ edit mask / pixels · Shift+click mask thumbnail turns it off"),
-            ("Adjust", "Ctrl+L levels · Ctrl+U hue/saturation · Ctrl+B colour balance · Ctrl+I invert · "
+            ("Adjust", "Ctrl+L levels · Ctrl+M curves · Ctrl+U hue/saturation · Ctrl+B colour balance · Ctrl+I invert · "
                        "Ctrl+Shift+U desaturate · Ctrl+Shift+L auto levels"),
             ("View", "Ctrl+wheel or Ctrl +/- zoom · Ctrl+0 fit · Ctrl+1 100% · hold Space to pan · F11 full screen"),
             ("File", "Ctrl+N new · Ctrl+O open · Ctrl+S save · Ctrl+Shift+S save as · Ctrl+Alt+S export · "

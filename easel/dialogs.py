@@ -1,13 +1,11 @@
-"""Dialogs: new image, image / canvas size, adjustments with live preview, text, transform."""
+"""Dialogs: new image, image / canvas size, adjustments with live preview, curves, transform."""
+import numpy as np
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QFontDatabase, QImage, QPainter, QTextOption
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
-    QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFontComboBox, QFormLayout,
-    QGridLayout, QHBoxLayout, QLabel, QPlainTextEdit, QPushButton, QSlider, QSpinBox, QToolButton, QVBoxLayout,
-    QWidget,
+    QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QGridLayout,
+    QHBoxLayout, QLabel, QPushButton, QSlider, QSpinBox, QToolButton, QVBoxLayout, QWidget,
 )
-
-from .imageops import LAYER_FORMAT
 
 PRESETS = [
     ("Custom", None),
@@ -245,96 +243,6 @@ class AdjustDialog(QDialog):
         return out
 
 
-class TextDialog(QDialog):
-    """Type text for a new text layer, or edit an existing one; previewed live on the canvas."""
-    preview = Signal()
-
-    def __init__(self, parent, info):
-        super().__init__(parent)
-        from . import text as textlib
-        self._textlib = textlib
-        editing = bool(info["text"])
-        self.setWindowTitle("Edit Text" if editing else "Text")
-        self.matrix = info["matrix"]
-        self.color = QColor(info["color"])
-        lay = QVBoxLayout(self)
-        self.edit = QPlainTextEdit()
-        self.edit.setPlaceholderText("Type your text")
-        self.edit.setFixedHeight(110)
-        self.edit.setPlainText(info["text"])
-        lay.addWidget(self.edit)
-        row = QHBoxLayout()
-        self.font = QFontComboBox()
-        self.font.setCurrentFont(QFont(info["family"]))
-        self.size = _spin(4, 2000, int(info["size"]), " px")
-        self.bold = QToolButton()
-        self.bold.setText("B")
-        self.bold.setCheckable(True)
-        self.bold.setChecked(bool(info["bold"]))
-        f = self.bold.font()
-        f.setBold(True)
-        self.bold.setFont(f)
-        self.italic = QToolButton()
-        self.italic.setText("I")
-        self.italic.setCheckable(True)
-        self.italic.setChecked(bool(info["italic"]))
-        f = self.italic.font()
-        f.setItalic(True)
-        self.italic.setFont(f)
-        self.align = QComboBox()
-        for key, label in (("left", "Left"), ("center", "Center"), ("right", "Right")):
-            self.align.addItem(label, key)
-        self.align.setCurrentIndex(max(0, self.align.findData(info["align"])))
-        self.color_b = QToolButton()
-        self.color_b.setToolTip("Text colour")
-        self.color_b.setFixedSize(30, 26)
-        self.color_b.clicked.connect(self._pick_color)
-        self._show_color()
-        row.addWidget(self.font, 1)
-        row.addWidget(self.size)
-        row.addWidget(self.bold)
-        row.addWidget(self.italic)
-        row.addWidget(self.align)
-        row.addWidget(self.color_b)
-        lay.addLayout(row)
-        self.aa = QCheckBox("Smooth edges")
-        self.aa.setChecked(bool(info["aa"]))
-        lay.addWidget(self.aa)
-        lay.addWidget(_buttons(self, "Update Text" if editing else "Add Text"))
-        for sig in (self.edit.textChanged, self.font.currentFontChanged, self.size.valueChanged, self.bold.toggled,
-                    self.italic.toggled, self.align.currentIndexChanged, self.aa.toggled):
-            sig.connect(lambda *a: self.preview.emit())
-        self.edit.setFocus()
-        self.edit.selectAll()
-
-    def _show_color(self):
-        c = self.color
-        self.color_b.setStyleSheet(f"QToolButton {{ background: {c.name()}; border: 1px solid #888; "
-                                   f"border-radius: 4px; }}")
-
-    def _pick_color(self):
-        from PySide6.QtWidgets import QColorDialog
-        c = QColorDialog.getColor(self.color, self, "Text Colour", QColorDialog.ShowAlphaChannel)
-        if c.isValid():
-            self.color = c
-            self._show_color()
-            self.preview.emit()
-
-    def info(self):
-        return {"text": self.edit.toPlainText(), "family": self.font.currentFont().family(),
-                "size": self.size.value(), "bold": self.bold.isChecked(), "italic": self.italic.isChecked(),
-                "align": self.align.currentData(), "aa": self.aa.isChecked(),
-                "color": self.color.name(QColor.HexArgb), "matrix": self.matrix}
-
-    def render(self):
-        """Just the text, as an image (None while it's empty)."""
-        return self._textlib.render(self.info())
-
-    def summary(self):
-        return self._textlib.summary(self.info())
-
-
-
 class TransformDialog(QDialog):
     preview = Signal(dict)
 
@@ -420,3 +328,360 @@ class UpdateDialog(QDialog):
     def _done(self, choice):
         self.choice = choice
         self.accept()
+
+
+# ---------------------------------------------------------------- Curves
+CURVE_CHANNELS = [("rgb", "RGB"), ("red", "Red"), ("green", "Green"), ("blue", "Blue")]
+CURVE_COLORS = {"red": "#e5484d", "green": "#30a46c", "blue": "#3b82f6"}
+CURVE_PRESETS = [
+    ("Default", [(0, 0), (255, 255)]),
+    ("Increase Contrast", [(0, 0), (64, 54), (192, 202), (255, 255)]),
+    ("Strong Contrast", [(0, 0), (64, 38), (192, 218), (255, 255)]),
+    ("Lighter", [(0, 0), (128, 160), (255, 255)]),
+    ("Darker", [(0, 0), (128, 96), (255, 255)]),
+    ("Faded", [(0, 40), (128, 136), (255, 238)]),
+    ("Negative", [(0, 255), (255, 0)]),
+]
+
+
+class CurveWidget(QWidget):
+    """The Curves graph: drag points to shape the curve, click to add one, double-click or drag a point off
+    the graph to remove it. Arrow keys nudge the selected point (Shift: 10), Delete removes it."""
+    changed = Signal()
+    selection_changed = Signal()
+    MARGIN = 10
+
+    def __init__(self, hist=None):
+        super().__init__()
+        self.setFixedSize(320, 320)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setMouseTracking(True)
+        self.curves = {k: [(0, 0), (255, 255)] for k, _ in CURVE_CHANNELS}
+        self.channel = "rgb"
+        self.sel = None
+        self._drag = False
+        self.hist = hist or {}
+
+    # geometry
+    def graph(self):
+        m = self.MARGIN
+        return QRectF(m, m, self.width() - 2 * m, self.height() - 2 * m)
+
+    def to_view(self, x, y):
+        g = self.graph()
+        return QPointF(g.left() + x / 255 * g.width(), g.bottom() - y / 255 * g.height())
+
+    def to_curve(self, pos):
+        g = self.graph()
+        return ((pos.x() - g.left()) / g.width() * 255, (g.bottom() - pos.y()) / g.height() * 255)
+
+    @property
+    def points(self):
+        return self.curves[self.channel]
+
+    def set_channel(self, ch):
+        self.channel = ch
+        self.sel = None
+        self.selection_changed.emit()
+        self.update()
+
+    def set_points(self, pts, channel=None):
+        self.curves[channel or self.channel] = [tuple(map(int, p)) for p in pts]
+        self.sel = None
+        self.selection_changed.emit()
+        self.changed.emit()
+        self.update()
+
+    def _hit(self, pos):
+        for i, (x, y) in enumerate(self.points):
+            v = self.to_view(x, y)
+            if abs(v.x() - pos.x()) <= 7 and abs(v.y() - pos.y()) <= 7:
+                return i
+        return None
+
+    def move_point(self, i, x, y):
+        """Move point i, kept between its neighbours so the curve stays a function."""
+        pts = list(self.points)
+        lo = pts[i - 1][0] + 1 if i > 0 else 0
+        hi = pts[i + 1][0] - 1 if i < len(pts) - 1 else 255
+        pts[i] = (int(round(max(lo, min(hi, x)))), int(round(max(0, min(255, y)))))
+        self.curves[self.channel] = pts
+        self.changed.emit()
+        self.selection_changed.emit()
+        self.update()
+
+    def remove_point(self, i):
+        pts = self.points
+        if len(pts) <= 2 or i is None:
+            return
+        del pts[i]
+        self.sel = None
+        self.changed.emit()
+        self.selection_changed.emit()
+        self.update()
+
+    def add_point(self, x, y):
+        x = int(round(max(0, min(255, x))))
+        pts = self.points
+        if any(px == x for px, _ in pts) or not pts[0][0] < x < pts[-1][0]:
+            return None
+        pts.append((x, int(round(max(0, min(255, y))))))
+        pts.sort()
+        self.sel = pts.index(next(p for p in pts if p[0] == x))
+        self.changed.emit()
+        self.selection_changed.emit()
+        self.update()
+        return self.sel
+
+    # input
+    def mousePressEvent(self, e):
+        if e.button() != Qt.LeftButton:
+            return
+        self.setFocus()
+        pos = e.position()
+        i = self._hit(pos)
+        if i is None and self.graph().adjusted(-4, -4, 4, 4).contains(pos):
+            x, y = self.to_curve(pos)
+            i = self.add_point(x, y)
+        self.sel = i
+        self._drag = i is not None
+        self.selection_changed.emit()
+        self.update()
+
+    def mouseMoveEvent(self, e):
+        pos = e.position()
+        if not self._drag or self.sel is None:
+            self.setCursor(Qt.SizeAllCursor if self._hit(pos) is not None else Qt.CrossCursor)
+            return
+        g = self.graph()
+        inner = 0 < self.sel < len(self.points) - 1
+        if inner and not g.adjusted(-28, -28, 28, 28).contains(pos):
+            self._drag = False      # dragged off the graph: remove it
+            self.remove_point(self.sel)
+            return
+        x, y = self.to_curve(pos)
+        self.move_point(self.sel, x, y)
+
+    def mouseReleaseEvent(self, e):
+        self._drag = False
+
+    def mouseDoubleClickEvent(self, e):
+        i = self._hit(e.position())
+        if i is not None and 0 < i < len(self.points) - 1:
+            self.remove_point(i)
+
+    def keyPressEvent(self, e):
+        if self.sel is None:
+            return super().keyPressEvent(e)
+        k = e.key()
+        if k in (Qt.Key_Delete, Qt.Key_Backspace):
+            if 0 < self.sel < len(self.points) - 1:
+                self.remove_point(self.sel)
+            return
+        step = 10 if e.modifiers() & Qt.ShiftModifier else 1
+        dx = {Qt.Key_Left: -step, Qt.Key_Right: step}.get(k, 0)
+        dy = {Qt.Key_Down: -step, Qt.Key_Up: step}.get(k, 0)
+        if dx or dy:
+            x, y = self.points[self.sel]
+            self.move_point(self.sel, x + dx, y + dy)
+            return
+        super().keyPressEvent(e)
+
+    # drawing
+    def paintEvent(self, e):
+        from . import imageops as ops
+        from . import theme
+        t = theme.current
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        g = self.graph()
+        p.fillRect(g, QColor(t["base"]))
+        # histogram of the channel being edited
+        h = self.hist.get(self.channel)
+        if h is not None and h.max() > 0:
+            hn = np.sqrt(h / h.max())
+            col = QColor(CURVE_COLORS.get(self.channel, t["muted"]))
+            col.setAlpha(60)
+            path = QPainterPath(QPointF(g.left(), g.bottom()))
+            for x in range(256):
+                path.lineTo(g.left() + (x + 0.5) / 256 * g.width(), g.bottom() - hn[x] * g.height() * 0.9)
+            path.lineTo(g.right(), g.bottom())
+            path.closeSubpath()
+            p.setPen(Qt.NoPen)
+            p.setBrush(col)
+            p.drawPath(path)
+        # grid and the unchanged diagonal
+        p.setPen(QPen(QColor(t["border"]), 1))
+        for k in (1, 2, 3):
+            x = g.left() + g.width() * k / 4
+            y = g.top() + g.height() * k / 4
+            p.drawLine(QPointF(x, g.top()), QPointF(x, g.bottom()))
+            p.drawLine(QPointF(g.left(), y), QPointF(g.right(), y))
+        p.setPen(QPen(QColor(t["muted"]), 1, Qt.DashLine))
+        p.drawLine(g.bottomLeft(), g.topRight())
+        p.setPen(QPen(QColor(t["border"]), 1))
+        p.setBrush(Qt.NoBrush)
+        p.drawRect(g)
+
+        def draw_curve(pts, color, width):
+            ys = ops.curve_values(pts)
+            path = QPainterPath(self.to_view(0, max(0, min(255, ys[0]))))
+            for x in range(1, 256):
+                path.lineTo(self.to_view(x, max(0, min(255, ys[x]))))
+            p.setPen(QPen(QColor(color), width))
+            p.drawPath(path)
+
+        # on RGB, the colour channels' own curves show faintly
+        if self.channel == "rgb":
+            for ch, color in CURVE_COLORS.items():
+                if self.curves[ch] != [(0, 0), (255, 255)]:
+                    c = QColor(color)
+                    c.setAlpha(140)
+                    draw_curve(self.curves[ch], c, 1)
+        draw_curve(self.points, CURVE_COLORS.get(self.channel, t["text"]), 2)
+        for i, (x, y) in enumerate(self.points):
+            v = self.to_view(x, y)
+            r = QRectF(v.x() - 4, v.y() - 4, 8, 8)
+            p.setPen(QPen(QColor(t["text"]), 1.2))
+            p.setBrush(QColor(t["text"]) if i == self.sel else QColor(t["base"]))
+            p.drawRect(r)
+        p.end()
+
+
+class CurvesDialog(QDialog):
+    """Curves with live preview; `values()` is passed to imageops.curves."""
+    preview = Signal(dict)
+
+    def __init__(self, parent, arr=None, mask=None):
+        super().__init__(parent)
+        self.setWindowTitle("Curves")
+        lay = QVBoxLayout(self)
+        top = QHBoxLayout()
+        top.addWidget(QLabel("Channel:"))
+        self.channel = QComboBox()
+        for key, label in CURVE_CHANNELS:
+            self.channel.addItem(label, key)
+        top.addWidget(self.channel)
+        top.addStretch(1)
+        top.addWidget(QLabel("Preset:"))
+        self.preset = QComboBox()
+        self.preset.addItem("Custom", None)
+        for label, pts in CURVE_PRESETS:
+            self.preset.addItem(label, pts)
+        self.preset.setToolTip("A starting curve for the RGB channel")
+        top.addWidget(self.preset)
+        lay.addLayout(top)
+        self.graph = CurveWidget(_curve_histograms(arr, mask))
+        lay.addWidget(self.graph, 0, Qt.AlignHCenter)
+        io = QHBoxLayout()
+        self.inp = QSpinBox()
+        self.out = QSpinBox()
+        for s in (self.inp, self.out):
+            s.setRange(0, 255)
+            s.setFixedWidth(70)
+        io.addWidget(QLabel("Input:"))
+        io.addWidget(self.inp)
+        io.addSpacing(12)
+        io.addWidget(QLabel("Output:"))
+        io.addWidget(self.out)
+        io.addStretch(1)
+        lay.addLayout(io)
+        tip = QLabel("Click the graph to add a point and drag it to shape the curve. Double-click a point, "
+                     "drag it off the graph or press Delete to remove it.")
+        tip.setWordWrap(True)
+        tip.setObjectName("mutedLabel")
+        tip.setMaximumWidth(340)
+        lay.addWidget(tip)
+        bottom = QHBoxLayout()
+        self.show_preview = QCheckBox("Preview")
+        self.show_preview.setChecked(True)
+        self.show_preview.toggled.connect(self._schedule)
+        reset = QPushButton("Reset")
+        reset.setToolTip("Reset every channel")
+        reset.clicked.connect(self._reset)
+        bottom.addWidget(self.show_preview)
+        bottom.addStretch(1)
+        bottom.addWidget(reset)
+        lay.addLayout(bottom)
+        lay.addWidget(_buttons(self))
+        self.channel.currentIndexChanged.connect(lambda i: self.graph.set_channel(self.channel.currentData()))
+        self.preset.activated.connect(self._apply_preset)
+        self.graph.changed.connect(self._curve_changed)
+        self.graph.selection_changed.connect(self._show_point)
+        self.inp.valueChanged.connect(self._spin_changed)
+        self.out.valueChanged.connect(self._spin_changed)
+        self._show_point()
+        self.timer = QTimer(self, singleShot=True, interval=60, timeout=self._emit)
+        QTimer.singleShot(0, self._emit)
+
+    def _apply_preset(self, i):
+        pts = self.preset.itemData(i)
+        if pts is None:
+            return
+        self._from_preset = True
+        for key, _ in CURVE_CHANNELS[1:]:
+            self.graph.curves[key] = [(0, 0), (255, 255)]
+        self.channel.setCurrentIndex(0)
+        self.graph.set_points(pts, "rgb")
+        self._from_preset = False
+
+    def _curve_changed(self):
+        if not getattr(self, "_from_preset", False):
+            self.preset.blockSignals(True)
+            self.preset.setCurrentIndex(0)
+            self.preset.blockSignals(False)
+        self._schedule()
+
+    def _show_point(self):
+        g = self.graph
+        on = g.sel is not None
+        for s in (self.inp, self.out):
+            s.blockSignals(True)
+            s.setEnabled(on)
+        if on:
+            x, y = g.points[g.sel]
+            self.inp.setValue(x)
+            self.out.setValue(y)
+        for s in (self.inp, self.out):
+            s.blockSignals(False)
+
+    def _spin_changed(self):
+        g = self.graph
+        if g.sel is not None:
+            g.move_point(g.sel, self.inp.value(), self.out.value())
+
+    def _reset(self):
+        for key, _ in CURVE_CHANNELS:
+            self.graph.curves[key] = [(0, 0), (255, 255)]
+        self.graph.set_points([(0, 0), (255, 255)])
+        self.preset.setCurrentIndex(1)
+
+    def _schedule(self, *a):
+        self.timer.start()
+
+    def _emit(self):
+        self.preview.emit(self.values() if self.show_preview.isChecked() else {})
+
+    def values(self):
+        ident = [(0, 0), (255, 255)]
+        return {k: (list(self.graph.curves[k]) if self.graph.curves[k] != ident else None) for k, _ in CURVE_CHANNELS}
+
+
+def _curve_histograms(arr, mask=None):
+    """Per-channel histograms (256 counts) of the visible pixels, for the Curves graph."""
+    if arr is None or arr.size == 0:
+        return {}
+    step = max(1, int((arr.shape[0] * arr.shape[1] / 1_000_000) ** 0.5))
+    a = arr[::step, ::step]
+    keep = a[..., 3] > 0
+    if mask is not None:
+        keep &= mask[::step, ::step] > 0
+    px = a[keep]
+    if not len(px):
+        return {}
+    r, g, b = (px[:, i].astype(np.int32) for i in range(3))
+    lum = (r * 77 + g * 150 + b * 29 + 128) >> 8
+    out = {"rgb": np.bincount(lum, minlength=256)[:256].astype(np.float64)}
+    for key, c in (("red", r), ("green", g), ("blue", b)):
+        out[key] = np.bincount(c, minlength=256)[:256].astype(np.float64)
+    return out

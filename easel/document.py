@@ -381,11 +381,15 @@ class Document(QObject):
         layer.text = textlib.copy_info(info)
         return layer
 
-    def set_text(self, info, index=None, label="Edit Text"):
-        """Change a text layer's text or style; its pixels are redrawn."""
+    def set_text(self, info, index=None, label="Edit Text", merge=False):
+        """Change a text layer's text or style; its pixels are redrawn. With `merge`, repeated changes to
+        the same layer (stepping through font sizes) share one undo step."""
         index = self.active if index is None else index
         l = self.layers[index]
-        self.checkpoint(label)
+        if not (merge and self.undo_stack and self.undo_stack[-1][0] == label and not self.redo_stack
+                and getattr(self, "_last_prop", None) == (index, label)):
+            self.checkpoint(label)
+        self._last_prop = (index, label) if merge else None
         if l.name.startswith("Text: ") and l.text is not None and l.name == f"Text: {textlib.summary(l.text)}":
             l.name = f"Text: {textlib.summary(info)}"    # keep an automatic name in step with the text
         l.text = textlib.copy_info(info)

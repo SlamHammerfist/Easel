@@ -9,7 +9,9 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QAbstractScrollArea
 
 from . import imageops as ops
+from . import text as textlib
 from . import theme
+from .textedit import TextEditor
 from .document import mask_to_path, new_image, new_mask, rect_path
 from .imageops import LAYER_FORMAT
 
@@ -45,6 +47,12 @@ class ToolOptions(QObject):
         self.antialias = True
         self.show_controls = False      # Move tool: box with transform handles around the content
         self.keep_aspect = False        # Free Transform: width and height scale together (Shift flips it)
+        self.text_family = ""           # new text ("" = the system font)
+        self.text_size = 48
+        self.text_bold = False
+        self.text_italic = False
+        self.text_align = "left"
+        self.text_aa = True
 
     def set(self, **kw):
         for k, v in kw.items():
@@ -113,7 +121,7 @@ class CanvasView(QAbstractScrollArea):
     tool_hint = Signal(str)
     crop_state = Signal(bool)
     transform_state = Signal(bool)    # free transform started / ended
-    text_requested = Signal(QPointF)
+    text_state = Signal(bool)         # typing on the canvas started / ended
 
     def __init__(self, doc, opts):
         super().__init__()
@@ -132,7 +140,10 @@ class CanvasView(QAbstractScrollArea):
         self.clone_offset = None
         self.ants = 0
         self.pixel_grid = True
-        self.text_preview = None      # (QImage, QPointF) while the Text dialog is open
+        self.text_edit = None         # TextEditor while typing on the canvas (see begin_text)
+        self._text_internal = False
+        self._caret_on = True
+        self.caret_timer = QTimer(self, interval=530, timeout=self._blink)
         self.xform = None             # free transform in progress (see begin_transform)
         self._xform_internal = False
         self._controls_cache = None   # (key, doc rect) of the Move tool's transform controls
@@ -147,6 +158,7 @@ class CanvasView(QAbstractScrollArea):
         doc.layers_changed.connect(self._layers_changed)
         doc.selection_changed.connect(self._selection_changed)
         opts.changed.connect(self.viewport().update)
+        opts.colors_changed.connect(self._text_color_from_palette)
         self._rebuild()
 
     # ------------------------------------------------------------ geometry
@@ -157,6 +169,10 @@ class CanvasView(QAbstractScrollArea):
 
     def _layers_changed(self):
         self._controls_cache = None
+        ed = self.text_edit
+        if ed is not None and not self._text_internal and ed.index is not None and (
+                ed.index >= len(self.doc.layers) or self.doc.layers[ed.index].text is None):
+            self.cancel_text()
         x = self.xform
         if x is not None and not self._xform_internal and (
                 x["layer"] >= len(self.doc.layers) or self.doc.active != x["layer"]
@@ -165,6 +181,8 @@ class CanvasView(QAbstractScrollArea):
 
     def _doc_changed(self, rect):
         self._controls_cache = None
+        if self.text_edit is not None and not self._text_internal:
+            self.cancel_text("Typing was finished because the image changed.")
         if self.xform is not None and not self._xform_internal:
             # the document changed underneath (undo, history, another command): the preview is stale
             self.cancel_transform("Free Transform was cancelled because the image changed.")
@@ -311,12 +329,11 @@ class CanvasView(QAbstractScrollArea):
             else:
                 p.drawImage(vis, self.comp, src)
         p.setRenderHint(QPainter.SmoothPixmapTransform, False)
-        if self.text_preview is not None:
-            img, at = self.text_preview
+        ed = self.text_edit
+        if ed is not None and ed.index is None and ed.text:
             p.save()
-            p.setTransform(self.view_transform())
-            p.setRenderHint(QPainter.SmoothPixmapTransform, True)
-            p.drawImage(at, img)
+            p.setTransform(ed.info["matrix"] * self.view_transform())
+            textlib.draw(p, ed.info)
             p.restore()
         if self.pixel_grid and self.zoom >= 12:
             self._paint_grid(p, vis, o)
@@ -358,6 +375,8 @@ class CanvasView(QAbstractScrollArea):
                 sel = m.map(sel) if m is not None else sel
             path = tr.map(sel.translated(off) if off else sel)
             self._ants(p, path)
+        if self.text_edit is not None:
+            self._paint_text_edit(p)
         if self.xform is not None:
             self._paint_transform_box(p)
         else:
@@ -431,6 +450,34 @@ class CanvasView(QAbstractScrollArea):
                 p.drawLine(c + QPointF(0, -8), c + QPointF(0, -3))
                 p.drawLine(c + QPointF(0, 3), c + QPointF(0, 8))
 
+    def _paint_text_edit(self, p):
+        ed = self.text_edit
+        m = ed.info["matrix"] * self.view_transform()
+        lay = ed.layout()
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        box = m.map(QPolygonF(lay.box))
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(255, 255, 255, 200), 1))
+        p.drawPolygon(box)
+        pen = QPen(QColor(theme.current["accent"]), 1, Qt.DashLine)
+        p.setPen(pen)
+        p.drawPolygon(box)
+        sel = QColor(theme.current["accent"])
+        sel.setAlpha(90)
+        p.setPen(Qt.NoPen)
+        p.setBrush(sel)
+        for r in ed.selection_rects():
+            p.drawPolygon(m.map(QPolygonF(r)))
+        if self._caret_on and not ed.has_selection():
+            a, b = ed.caret_line()
+            a, b = m.map(a), m.map(b)
+            p.setPen(QPen(QColor(255, 255, 255, 220), 3))
+            p.drawLine(a, b)
+            p.setPen(QPen(QColor("black"), 1.4))
+            p.drawLine(a, b)
+        p.restore()
+
     def _paint_transform_box(self, p):
         self._paint_box(p, self._xform_view_quad())
         if self.drag is not None and self.drag.get("kind") == "xform" and self.mouse_doc is not None:
@@ -474,6 +521,8 @@ class CanvasView(QAbstractScrollArea):
 
     # ------------------------------------------------------------ tool switching
     def set_tool(self, tool):
+        if self.text_edit is not None:
+            self.commit_text()
         if self.xform is not None:
             self.apply_transform()
         if self.drag is not None:
@@ -498,6 +547,9 @@ class CanvasView(QAbstractScrollArea):
                 self.viewport().setCursor(_rotate_cursor() if hit == "rotate" else
                                           _handle_cursor(_quad_handles(q)[hit], q))
                 return
+        if self.text_edit is not None:
+            self.viewport().setCursor(Qt.IBeamCursor)
+            return
         cur = {
             "hand": Qt.ClosedHandCursor if pressed else Qt.OpenHandCursor,
             "move": Qt.SizeAllCursor,
@@ -509,8 +561,36 @@ class CanvasView(QAbstractScrollArea):
         self.viewport().setCursor(cur)
 
     # ------------------------------------------------------------ input
+    def event(self, e):
+        if e.type() == QEvent.ShortcutOverride and self.text_edit is not None and self._text_wants(e):
+            e.accept()
+            return True
+        return super().event(e)
+
+    def _text_wants(self, e):
+        """Whether a key belongs to the text being typed rather than to a menu shortcut."""
+        mods = e.modifiers() & ~(Qt.KeypadModifier | Qt.ShiftModifier)
+        k = e.key()
+        if Qt.Key_F1 <= k <= Qt.Key_F35:
+            return False
+        if mods == Qt.NoModifier:
+            return True
+        if mods == Qt.ControlModifier:
+            return k in (Qt.Key_A, Qt.Key_C, Qt.Key_X, Qt.Key_V, Qt.Key_Z, Qt.Key_Y, Qt.Key_Left, Qt.Key_Right,
+                         Qt.Key_Home, Qt.Key_End, Qt.Key_Backspace, Qt.Key_Delete, Qt.Key_Return, Qt.Key_Enter)
+        return False
+
     def keyPressEvent(self, e):
         k = e.key()
+        ed = self.text_edit
+        if ed is not None:
+            if k == Qt.Key_Escape or k == Qt.Key_Enter or (k == Qt.Key_Return and e.modifiers() & Qt.ControlModifier):
+                self.commit_text()
+                return
+            if ed.key(e):
+                self._text_updated()
+                return
+            return super().keyPressEvent(e)
         if k == Qt.Key_Space and not e.isAutoRepeat() and self.drag is None and self.tool != "hand":
             self._space_held = True
             self._saved_tool = self.tool
@@ -570,6 +650,12 @@ class CanvasView(QAbstractScrollArea):
             self._release(e)
             return True
         if et == QEvent.MouseButtonDblClick:
+            if self.text_edit is not None and e.button() == Qt.LeftButton:
+                i = self._text_hit(self.to_doc(e.position()))
+                if i is not None:
+                    self.text_edit.select_word(i)
+                    self._text_updated(redraw=False)
+                return True
             if self.xform is not None and e.button() == Qt.LeftButton and self.tool != "hand":
                 if self._xform_hit(e.position())[0] == "move":
                     self.apply_transform()
@@ -604,6 +690,15 @@ class CanvasView(QAbstractScrollArea):
         alt = bool(mods & Qt.AltModifier)
         if self.xform is not None:
             self._xform_press(pos, pt, mods)
+            return
+        if self.text_edit is not None:
+            i = self._text_hit(pt)
+            if i is None:            # clicking outside the text finishes it
+                self.commit_text()
+                return
+            self.text_edit.set_cursor(i, bool(mods & Qt.ShiftModifier))
+            self.drag = {"kind": "text_select"}
+            self._text_updated(redraw=False)
             return
         if tool == "zoom":
             (self.zoom_out if alt else self.zoom_in)(pos)
@@ -648,7 +743,8 @@ class CanvasView(QAbstractScrollArea):
             self.drag = {"kind": "crop", "start": self._clamp(pt)}
             self.crop_rect = None
         elif tool == "text":
-            self.text_requested.emit(pt)
+            i = self.text_layer_at(pt)
+            self.begin_text(pt, i)
 
     def _move(self, e):
         pos = e.position()
@@ -673,6 +769,12 @@ class CanvasView(QAbstractScrollArea):
             return
         if d["kind"] == "xform":
             self._xform_drag(pt, e.modifiers())
+            return
+        if d["kind"] == "text_select":
+            i = self._text_hit(pt, clamp=True)
+            if i is not None:
+                self.text_edit.set_cursor(i, True)
+                self._text_updated(redraw=False)
             return
         kind = d["kind"]
         shift = bool(e.modifiers() & Qt.ShiftModifier)
@@ -1147,6 +1249,152 @@ class CanvasView(QAbstractScrollArea):
         self.drag = None
         self._finish_move(d)
 
+    # ------------------------------------------------------------ text on the canvas
+    # Typing goes into a TextEditor. An existing text layer is previewed through `override`, so its blend
+    # mode, opacity, mask and the layers above it still apply; new text is drawn on top until it's committed.
+    def text_layer_at(self, pt):
+        """The text layer a Text tool click at `pt` edits: the active layer if it's text under the click,
+        otherwise the topmost visible text layer there, or None."""
+        doc = self.doc
+        order = [doc.active] + [i for i in reversed(range(len(doc.layers))) if i != doc.active]
+        for i in order:
+            l = doc.layers[i]
+            if l.text is not None and l.visible and textlib.hit(l.text, pt):
+                return i
+        return None
+
+    def new_text_info(self, pt=None):
+        o = self.opts
+        info = textlib.default_info(o.primary, o.text_family or None, o.text_size)
+        info.update(bold=o.text_bold, italic=o.text_italic, align=o.text_align, aa=o.text_aa)
+        if pt is not None:
+            lay = textlib.Layout(info)
+            # the first line is centred on the click, the caret just right of it
+            info["matrix"] = QTransform.fromTranslate(round(pt.x() - textlib.PAD),
+                                                      round(pt.y() - textlib.PAD - lay.ls / 2))
+        return info
+
+    def begin_text(self, pt=None, index=None, select_all=False):
+        """Start typing: into text layer `index`, or new text at `pt`."""
+        if self.text_edit is not None:
+            self.commit_text()
+        if self.xform is not None:
+            self.apply_transform()
+        if self.drag is not None:
+            self._cancel_drag()
+        doc = self.doc
+        self._text_internal = True
+        try:
+            if index is not None:
+                if doc.active != index:
+                    doc.set_active(index)
+                if doc.editing_mask:
+                    doc.set_edit_mask(False)
+                ed = TextEditor(doc.layers[index].text, index, select_all)
+                if pt is not None and not select_all:
+                    i = textlib.Layout(ed.info).hit(_local(ed.info, pt))
+                    ed.set_cursor(i)
+            else:
+                ed = TextEditor(self.new_text_info(pt))
+        finally:
+            self._text_internal = False
+        self.text_edit = ed
+        self._caret_on = True
+        self.caret_timer.start()
+        self._text_updated()
+        self.setFocus()
+        self.text_state.emit(True)
+        self.tool_hint.emit("Type your text. Esc or a click outside finishes it; Ctrl+Z undoes typing.")
+        return True
+
+    def _text_hit(self, pt, clamp=False):
+        """Character index for a document point, or None when it's outside the text's box."""
+        ed = self.text_edit
+        lay = ed.layout()
+        local = _local(ed.info, pt)
+        if local is None:
+            return None
+        if not clamp and not lay.box.adjusted(-6, -6, 6, 6).contains(local):
+            return None
+        return lay.hit(local)
+
+    def _text_updated(self, redraw=True):
+        """Show the text as it is now: re-render an existing layer's preview, restart the caret blink."""
+        ed = self.text_edit
+        self._caret_on = True
+        self.caret_timer.start()
+        if redraw and ed.index is not None:
+            doc = self.doc
+            self.override = {ed.index: textlib.render_layer(ed.info, doc.width, doc.height)}
+            self.comp = doc.composite(override=self.override)
+        self.viewport().update()
+
+    def _blink(self):
+        if self.text_edit is None:
+            self.caret_timer.stop()
+            return
+        self._caret_on = not self._caret_on
+        self.viewport().update()
+
+    def set_text_style(self, **kw):
+        """Change the font, size, style, alignment, colour or smoothing of the text being typed."""
+        ed = self.text_edit
+        if ed is None:
+            return
+        ed.info.update(kw)
+        self._text_updated()
+
+    def _text_color_from_palette(self):
+        if self.text_edit is not None:
+            self.set_text_style(color=self.opts.primary.name(QColor.HexArgb))
+
+    def commit_text(self):
+        ed = self.text_edit
+        if ed is None:
+            return
+        self._end_text()
+        doc = self.doc
+        self._text_internal = True
+        try:
+            if ed.index is None:
+                if ed.text.strip():
+                    doc.add_text_layer(ed.info)
+            elif ed.index < len(doc.layers) and doc.layers[ed.index].text is not None:
+                if not ed.text.strip():
+                    # emptied: the layer goes, as in Photoshop
+                    doc.set_active(ed.index)
+                    if not doc.delete_layer():
+                        doc.set_text(ed.info, ed.index)
+                elif ed.changed():
+                    doc.set_text(ed.info, ed.index)
+        finally:
+            self._text_internal = False
+        self.comp = doc.composite()
+        self.viewport().update()
+
+    def cancel_text(self, why=None):
+        if self.text_edit is None:
+            return
+        self._end_text()
+        self.comp = self.doc.composite()
+        self.viewport().update()
+        if why:
+            self.tool_hint.emit(why)
+
+    def _end_text(self):
+        self.text_edit = None
+        self.caret_timer.stop()
+        if self.drag is not None and self.drag.get("kind") == "text_select":
+            self.drag = None
+        self.override = None
+        self.text_state.emit(False)
+
+    def hideEvent(self, e):
+        # switching to another document's tab finishes the text here
+        if self.text_edit is not None:
+            self.commit_text()
+        super().hideEvent(e)
+
     # ------------------------------------------------------------ free transform
     # The content keeps its pixels until Apply; meanwhile `xform["quad"]` (where the four corners of the
     # source box go: top-left, top-right, bottom-right, bottom-left) drives a preview.
@@ -1520,6 +1768,12 @@ def _scale_quad(q0, handle, start, pt, keep_aspect, from_centre):
 
 
 _rot_cursor = []
+
+
+def _local(info, pt):
+    """A document point in a text's own coordinates (None if its matrix can't be inverted)."""
+    inv, ok = info["matrix"].inverted()
+    return inv.map(QPointF(pt)) if ok else None
 
 
 def _quad_handles(q):

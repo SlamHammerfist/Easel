@@ -502,8 +502,10 @@ class LayersPanel(QWidget):
         self.list.viewport().update()
 
     def _settle(self):
-        """Apply a Free Transform in progress before the layers change."""
+        """Finish typing or a Free Transform in progress before the layers change."""
         v = getattr(self.window(), "view", None)
+        if v is not None and getattr(v, "text_edit", None) is not None:
+            v.commit_text()
         if v is not None and getattr(v, "xform", None) is not None:
             v.apply_transform()
 

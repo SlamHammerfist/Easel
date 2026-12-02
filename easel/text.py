@@ -37,24 +37,69 @@ def font(info):
     return f
 
 
+class Layout:
+    """Where each line of a text sits in the text's own coordinates. Drawing, the caret, selections and
+    clicks all use this, so they line up exactly."""
+
+    def __init__(self, info):
+        self.fm = fm = QFontMetricsF(font(info))
+        self.lines = info["text"].split("\n")
+        self.advs = [fm.horizontalAdvance(l) for l in self.lines]
+        self.widest = max(self.advs)
+        self.ls = fm.lineSpacing()
+        a = info["align"]
+        self.xs = [PAD + ((self.widest - w) / 2 if a == "center" else self.widest - w if a == "right" else 0)
+                   for w in self.advs]
+        # room for italic overhang and the caret at the end of the longest line
+        w = self.widest + fm.averageCharWidth()
+        h = self.ls * len(self.lines) + fm.descent()
+        self.box = QRectF(0, 0, int(w + 2 * PAD), int(h + 2 * PAD))
+
+    def top(self, line):
+        return PAD + line * self.ls
+
+    def x_at(self, line, col):
+        """x of the caret before character `col` of `line`."""
+        return self.xs[line] + self.fm.horizontalAdvance(self.lines[line][:col])
+
+    def line_col(self, index):
+        """Character index in the whole text -> (line, column)."""
+        for i, l in enumerate(self.lines):
+            if index <= len(l):
+                return i, index
+            index -= len(l) + 1
+        return len(self.lines) - 1, len(self.lines[-1])
+
+    def index(self, line, col):
+        return sum(len(l) + 1 for l in self.lines[:line]) + col
+
+    def hit(self, pt):
+        """Character index nearest a point in the text's coordinates."""
+        line = max(0, min(len(self.lines) - 1, int((pt.y() - PAD) // self.ls)))
+        text = self.lines[line]
+        best, best_d = 0, None
+        for col in range(len(text) + 1):
+            d = abs(self.x_at(line, col) - pt.x())
+            if best_d is None or d < best_d:
+                best, best_d = col, d
+        return self.index(line, best)
+
+
 def box(info):
     """The text's own box (before `matrix`), with a small margin."""
-    fm = QFontMetricsF(font(info))
-    lines = info["text"].split("\n")
-    w = max(fm.horizontalAdvance(l) for l in lines) + fm.averageCharWidth()
-    h = fm.lineSpacing() * len(lines) + fm.descent()
-    return QRectF(0, 0, int(w + 2 * PAD), int(h + 2 * PAD))
+    return Layout(info).box
 
 
 def draw(p, info):
     """Draw the text in its own coordinates (the caller sets the painter's transform)."""
-    b = box(info)
+    lay = Layout(info)
     p.setRenderHint(QPainter.TextAntialiasing, info["aa"])
     p.setRenderHint(QPainter.Antialiasing, info["aa"])
     p.setFont(font(info))
     p.setPen(QColor(info["color"]))
-    p.drawText(b.adjusted(PAD, PAD, -PAD, -PAD), ALIGN.get(info["align"], Qt.AlignLeft) | Qt.AlignTop,
-               info["text"])
+    for i, line in enumerate(lay.lines):
+        if line:
+            p.drawText(QPointF(lay.xs[i], lay.top(i) + lay.fm.ascent()), line)
 
 
 def render(info):
