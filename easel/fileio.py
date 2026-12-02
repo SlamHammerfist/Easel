@@ -1,0 +1,144 @@
+"""Opening and saving: flat images through Qt, layered documents as OpenRaster (.ora), which GIMP,
+Krita and MyPaint also read and write."""
+import os
+import zipfile
+import xml.etree.ElementTree as ET
+
+from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
+from PySide6.QtGui import QImage, QImageReader, QPainter
+
+from .document import BLEND_ORA, ORA_BLEND, Document, Layer, new_image
+from .imageops import LAYER_FORMAT
+
+NATIVE_EXT = ".ora"
+FLAT_SAVE = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG", ".bmp": "BMP", ".webp": "WEBP",
+             ".tif": "TIFF", ".tiff": "TIFF", ".gif": "GIF", ".ico": "ICO"}
+LOSSY = {"JPEG", "WEBP"}
+NO_ALPHA = {"JPEG", "BMP"}
+
+
+def open_filter():
+    exts = sorted({"*." + bytes(f).decode() for f in QImageReader.supportedImageFormats()} | {"*.ora"})
+    return (f"Images ({' '.join(exts)});;OpenRaster (*.ora);;PNG (*.png);;JPEG (*.jpg *.jpeg);;"
+            "WebP (*.webp);;All files (*)")
+
+
+SAVE_FILTER = "OpenRaster - keeps layers (*.ora)"
+EXPORT_FILTER = ("PNG (*.png);;JPEG (*.jpg *.jpeg);;WebP (*.webp);;BMP (*.bmp);;TIFF (*.tif *.tiff);;"
+                 "GIF (*.gif);;Icon (*.ico)")
+
+
+def is_native(path):
+    return os.path.splitext(path)[1].lower() == NATIVE_EXT
+
+
+def read_image(path):
+    reader = QImageReader(path)
+    reader.setAutoTransform(True)   # honour EXIF orientation
+    img = reader.read()
+    if img.isNull():
+        raise IOError(reader.errorString() or "Unsupported or damaged image")
+    return img.convertToFormat(LAYER_FORMAT)
+
+
+def load(path):
+    if is_native(path):
+        doc = load_ora(path)
+    else:
+        img = read_image(path)
+        doc = Document(img.width(), img.height(), None)
+        doc.layers = [Layer("Background", img)]
+    doc.path = path
+    doc.base_label = "Open"
+    return doc
+
+
+def from_image(img, name="Background"):
+    img = img.convertToFormat(LAYER_FORMAT)
+    doc = Document(img.width(), img.height(), None)
+    doc.layers = [Layer(name, img)]
+    return doc
+
+
+# ---------------------------------------------------------------- OpenRaster
+def _png_bytes(img):
+    ba = QByteArray()
+    buf = QBuffer(ba)
+    buf.open(QIODevice.WriteOnly)
+    img.save(buf, "PNG")
+    buf.close()
+    return bytes(ba)
+
+
+def save_ora(doc, path):
+    tmp = path + ".easel-tmp"
+    root = ET.Element("image", w=str(doc.width), h=str(doc.height), version="0.0.3")
+    stack = ET.SubElement(root, "stack")
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr(zipfile.ZipInfo("mimetype"), "image/openraster", compress_type=zipfile.ZIP_STORED)
+        for i, l in enumerate(reversed(doc.layers)):  # ORA lists the top layer first
+            src = f"data/layer{i}.png"
+            z.writestr(src, _png_bytes(l.image), compress_type=zipfile.ZIP_STORED)
+            attrs = {"name": l.name, "src": src, "x": "0", "y": "0", "opacity": f"{l.opacity:.3f}",
+                     "visibility": "visible" if l.visible else "hidden",
+                     "composite-op": BLEND_ORA.get(l.blend, "svg:src-over")}
+            if l.locked:
+                attrs["alpha-preserve"] = "true"
+            ET.SubElement(stack, "layer", attrs)
+        z.writestr("stack.xml", ET.tostring(root, encoding="utf-8", xml_declaration=True))
+        merged = doc.flattened()
+        z.writestr("mergedimage.png", _png_bytes(merged), compress_type=zipfile.ZIP_STORED)
+        thumb = merged.scaled(256, 256, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        z.writestr("Thumbnails/thumbnail.png", _png_bytes(thumb), compress_type=zipfile.ZIP_STORED)
+    os.replace(tmp, path)
+
+
+def load_ora(path):
+    with zipfile.ZipFile(path) as z:
+        root = ET.fromstring(z.read("stack.xml"))
+        w, h = int(root.get("w")), int(root.get("h"))
+        doc = Document(w, h, None)
+        layers = []
+
+        def walk(stack, hidden=False, group_opacity=1.0):
+            for el in stack:
+                vis = el.get("visibility", "visible") != "hidden" and not hidden
+                op = float(el.get("opacity", "1")) * group_opacity
+                if el.tag == "stack":      # groups are flattened into their layers
+                    walk(el, not vis, op)
+                elif el.tag == "layer":
+                    src = el.get("src")
+                    img = QImage()
+                    if src and src in z.namelist():
+                        img.loadFromData(z.read(src))
+                    canvas = new_image(w, h)
+                    if not img.isNull():
+                        p = QPainter(canvas)
+                        p.drawImage(int(float(el.get("x", 0))), int(float(el.get("y", 0))), img)
+                        p.end()
+                    layers.append(Layer(el.get("name") or "Layer", canvas, vis, max(0.0, min(1.0, op)),
+                                        ORA_BLEND.get(el.get("composite-op", "svg:src-over"), "normal"),
+                                        el.get("alpha-preserve") == "true"))
+        top = root.find("stack")
+        walk(top if top is not None else [])
+    if not layers:
+        layers = [Layer("Background", new_image(w, h))]
+    doc.layers = list(reversed(layers))
+    doc.active = len(doc.layers) - 1
+    return doc
+
+
+def save_flat(doc, path, quality=92, background="#ffffff"):
+    fmt = FLAT_SAVE.get(os.path.splitext(path)[1].lower(), "PNG")
+    img = doc.flattened(background if fmt in NO_ALPHA else None)
+    if fmt in NO_ALPHA:
+        img = img.convertToFormat(QImage.Format_RGB32)
+    if fmt == "ICO" and max(img.width(), img.height()) > 256:
+        img = img.scaled(256, 256, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    tmp = path + ".easel-tmp"
+    if not img.save(tmp, fmt, quality if fmt in LOSSY else -1):
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise IOError(f"Could not write {fmt} file")
+    os.replace(tmp, path)
+    return fmt

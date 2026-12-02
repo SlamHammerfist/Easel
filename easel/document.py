@@ -1,0 +1,538 @@
+"""The image document: a stack of raster layers, a selection, and undo history."""
+import numpy as np
+from PySide6.QtCore import QObject, QPoint, QPointF, QRect, QRectF, Qt, Signal
+from PySide6.QtGui import QBitmap, QColor, QImage, QPainter, QPainterPath, QRegion, QTransform
+
+from .imageops import LAYER_FORMAT
+
+BLEND_MODES = [
+    # (key, label, QPainter mode, OpenRaster name)
+    ("normal", "Normal", QPainter.CompositionMode_SourceOver, "svg:src-over"),
+    ("multiply", "Multiply", QPainter.CompositionMode_Multiply, "svg:multiply"),
+    ("screen", "Screen", QPainter.CompositionMode_Screen, "svg:screen"),
+    ("overlay", "Overlay", QPainter.CompositionMode_Overlay, "svg:overlay"),
+    ("darken", "Darken", QPainter.CompositionMode_Darken, "svg:darken"),
+    ("lighten", "Lighten", QPainter.CompositionMode_Lighten, "svg:lighten"),
+    ("color_dodge", "Color Dodge", QPainter.CompositionMode_ColorDodge, "svg:color-dodge"),
+    ("color_burn", "Color Burn", QPainter.CompositionMode_ColorBurn, "svg:color-burn"),
+    ("hard_light", "Hard Light", QPainter.CompositionMode_HardLight, "svg:hard-light"),
+    ("soft_light", "Soft Light", QPainter.CompositionMode_SoftLight, "svg:soft-light"),
+    ("difference", "Difference", QPainter.CompositionMode_Difference, "svg:difference"),
+    ("exclusion", "Exclusion", QPainter.CompositionMode_Exclusion, "svg:exclusion"),
+    ("add", "Linear Dodge (Add)", QPainter.CompositionMode_Plus, "svg:plus"),
+]
+BLEND_QT = {k: m for k, _, m, _ in BLEND_MODES}
+BLEND_ORA = {k: o for k, _, _, o in BLEND_MODES}
+ORA_BLEND = {o: k for k, _, _, o in BLEND_MODES}
+
+HISTORY_LIMIT = 60
+
+
+def new_image(w, h, fill=None):
+    img = QImage(w, h, LAYER_FORMAT)
+    img.fill(QColor(fill) if fill is not None else Qt.transparent)
+    return img
+
+
+class Layer:
+    def __init__(self, name, image, visible=True, opacity=1.0, blend="normal", locked=False):
+        self.name = name
+        self.image = image
+        self.visible = visible
+        self.opacity = opacity
+        self.blend = blend
+        self.locked = locked   # lock transparent pixels (paint only where there is already paint)
+
+    def copy(self):
+        # QImage copies share data until one side is painted on, so snapshots are cheap
+        return Layer(self.name, QImage(self.image), self.visible, self.opacity, self.blend, self.locked)
+
+
+class Document(QObject):
+    changed = Signal(QRect)          # pixels changed (null rect = everything)
+    layers_changed = Signal()        # layer list / properties / active layer
+    selection_changed = Signal()
+    history_changed = Signal()
+    size_changed = Signal()
+    dirty_changed = Signal(bool)
+
+    def __init__(self, width, height, background="#ffffff"):
+        super().__init__()
+        self.width, self.height = width, height
+        bg = Layer("Background", new_image(width, height, background))
+        self.layers = [bg]
+        self.active = 0
+        self.selection = None          # QPainterPath in document pixels, or None
+        self._mask_cache = None
+        self.path = None               # file it was opened from / saved to
+        self.export_path = None
+        self.undo_stack = []           # [(label, state)]
+        self.redo_stack = []
+        self.base_label = "Open" if background is None else "New"
+        self._dirty = False
+        self.save_point = 0
+
+    # ------------------------------------------------------------ basics
+    @property
+    def rect(self):
+        return QRect(0, 0, self.width, self.height)
+
+    @property
+    def layer(self):
+        return self.layers[self.active]
+
+    @property
+    def dirty(self):
+        return self._dirty
+
+    def set_dirty(self, on):
+        if on != self._dirty:
+            self._dirty = on
+            self.dirty_changed.emit(on)
+
+    def title(self):
+        import os
+        return os.path.basename(self.path) if self.path else "Untitled"
+
+    # ------------------------------------------------------------ history
+    def _state(self):
+        return {"w": self.width, "h": self.height, "layers": [l.copy() for l in self.layers],
+                "active": self.active, "sel": QPainterPath(self.selection) if self.selection is not None else None}
+
+    def _restore(self, s):
+        resized = (s["w"], s["h"]) != (self.width, self.height)
+        self.width, self.height = s["w"], s["h"]
+        self.layers = [l.copy() for l in s["layers"]]
+        self.active = min(s["active"], len(self.layers) - 1)
+        self.selection = QPainterPath(s["sel"]) if s["sel"] is not None else None
+        self._mask_cache = None
+        if resized:
+            self.size_changed.emit()
+        self.layers_changed.emit()
+        self.selection_changed.emit()
+        self.changed.emit(QRect())
+
+    def checkpoint(self, label):
+        """Call *before* changing the document: records the current state as an undo step."""
+        self.undo_stack.append((label, self._state()))
+        if len(self.undo_stack) > HISTORY_LIMIT:
+            self.undo_stack.pop(0)
+            self.save_point -= 1
+        self.redo_stack.clear()
+        self.set_dirty(True)
+        self.history_changed.emit()
+
+    def can_undo(self):
+        return bool(self.undo_stack)
+
+    def can_redo(self):
+        return bool(self.redo_stack)
+
+    def undo(self):
+        if not self.undo_stack:
+            return
+        label, state = self.undo_stack.pop()
+        self.redo_stack.append((label, self._state()))
+        self._restore(state)
+        self._after_history()
+
+    def redo(self):
+        if not self.redo_stack:
+            return
+        label, state = self.redo_stack.pop()
+        self.undo_stack.append((label, self._state()))
+        self._restore(state)
+        self._after_history()
+
+    def _after_history(self):
+        self.set_dirty(len(self.undo_stack) != self.save_point)
+        self.history_changed.emit()
+
+    def history_labels(self):
+        """Labels for the History panel and the index of the current step."""
+        labels = [self.base_label] + [l for l, _ in self.undo_stack] + [l for l, _ in reversed(self.redo_stack)]
+        return labels, len(self.undo_stack)
+
+    def jump_to(self, index):
+        while len(self.undo_stack) > index and self.undo_stack:
+            self.undo()
+        while len(self.undo_stack) < index and self.redo_stack:
+            self.redo()
+
+    def mark_saved(self):
+        self.save_point = len(self.undo_stack)
+        self.set_dirty(False)
+
+    # ------------------------------------------------------------ rendering
+    def composite(self, rect=None, override=None, target=None, skip_hidden=True):
+        """Blend visible layers into an image. `override` = {layer index: QImage} for live previews.
+        With `target`, only `rect` of target is redrawn."""
+        rect = (rect or self.rect).intersected(self.rect)
+        if target is None:
+            target = new_image(self.width, self.height)
+        p = QPainter(target)
+        p.setCompositionMode(QPainter.CompositionMode_Source)
+        p.fillRect(rect, Qt.transparent)
+        for i, l in enumerate(self.layers):
+            if skip_hidden and not l.visible:
+                continue
+            img = override.get(i, l.image) if override else l.image
+            if img is None:
+                continue
+            p.setCompositionMode(BLEND_QT.get(l.blend, QPainter.CompositionMode_SourceOver))
+            p.setOpacity(l.opacity)
+            p.drawImage(rect.topLeft(), img, rect)
+        p.end()
+        return target
+
+    def flattened(self, background=None):
+        img = self.composite()
+        if background is not None:
+            out = new_image(self.width, self.height, background)
+            p = QPainter(out)
+            p.drawImage(0, 0, img)
+            p.end()
+            return out
+        return img
+
+    # ------------------------------------------------------------ layers
+    def _unique_name(self, base):
+        names = {l.name for l in self.layers}
+        n = 1
+        while f"{base} {n}" in names:
+            n += 1
+        return f"{base} {n}"
+
+    def set_active(self, i):
+        i = max(0, min(i, len(self.layers) - 1))
+        if i != self.active:
+            self.active = i
+            self.layers_changed.emit()
+
+    def add_layer(self, name=None, image=None, index=None, label="New Layer"):
+        self.checkpoint(label)
+        layer = Layer(name or self._unique_name("Layer"), image if image is not None else new_image(self.width, self.height))
+        index = self.active + 1 if index is None else index
+        self.layers.insert(index, layer)
+        self.active = index
+        self.layers_changed.emit()
+        self.changed.emit(QRect())
+        return layer
+
+    def duplicate_layer(self):
+        self.checkpoint("Duplicate Layer")
+        l = self.layer.copy()
+        l.name = f"{self.layer.name} copy"
+        self.layers.insert(self.active + 1, l)
+        self.active += 1
+        self.layers_changed.emit()
+        self.changed.emit(QRect())
+
+    def delete_layer(self):
+        if len(self.layers) <= 1:
+            return False
+        self.checkpoint("Delete Layer")
+        del self.layers[self.active]
+        self.active = max(0, self.active - 1)
+        self.layers_changed.emit()
+        self.changed.emit(QRect())
+        return True
+
+    def move_layer(self, src, dst):
+        dst = max(0, min(dst, len(self.layers) - 1))
+        if src == dst:
+            return
+        self.checkpoint("Move Layer")
+        l = self.layers.pop(src)
+        self.layers.insert(dst, l)
+        self.active = dst
+        self.layers_changed.emit()
+        self.changed.emit(QRect())
+
+    def set_layer_props(self, i, label, **props):
+        l = self.layers[i]
+        if all(getattr(l, k) == v for k, v in props.items()):
+            return
+        # repeated tweaks of the same property (dragging the opacity slider) share one undo step
+        if not (self.undo_stack and self.undo_stack[-1][0] == label and not self.redo_stack
+                and getattr(self, "_last_prop", None) == (i, label)):
+            self.checkpoint(label)
+        self._last_prop = (i, label)
+        for k, v in props.items():
+            setattr(l, k, v)
+        self.layers_changed.emit()
+        self.changed.emit(QRect())
+
+    def end_prop_edit(self):
+        self._last_prop = None
+
+    def merge_down(self):
+        if self.active == 0:
+            return False
+        self.checkpoint("Merge Down")
+        top, below = self.layers[self.active], self.layers[self.active - 1]
+        img = QImage(below.image)
+        p = QPainter(img)
+        if top.visible:
+            p.setCompositionMode(BLEND_QT.get(top.blend))
+            p.setOpacity(top.opacity)
+            p.drawImage(0, 0, top.image)
+        p.end()
+        below.image = img
+        del self.layers[self.active]
+        self.active -= 1
+        self.layers_changed.emit()
+        self.changed.emit(QRect())
+        return True
+
+    def merge_visible(self):
+        self.checkpoint("Merge Visible")
+        img = self.composite()
+        keep = [l for l in self.layers if not l.visible]
+        merged = Layer("Merged", img)
+        self.layers = keep + [merged]
+        self.active = len(self.layers) - 1
+        self.layers_changed.emit()
+        self.changed.emit(QRect())
+
+    def flatten(self):
+        self.checkpoint("Flatten Image")
+        self.layers = [Layer("Background", self.flattened("#ffffff"))]
+        self.active = 0
+        self.layers_changed.emit()
+        self.changed.emit(QRect())
+
+    def set_layer_image(self, img, rect=None, index=None):
+        """Replace a layer's pixels (call checkpoint first)."""
+        index = self.active if index is None else index
+        self.layers[index].image = img
+        self.changed.emit(rect or QRect())
+        self.layers_changed.emit()
+
+    # ------------------------------------------------------------ selection
+    def has_selection(self):
+        return self.selection is not None
+
+    def set_selection(self, path, label="Select", record=True):
+        if path is not None:
+            path = path.intersected(_rect_path(self.rect)) if not _rect_path(self.rect).contains(path.boundingRect()) else path
+            if path.isEmpty() or path.boundingRect().width() < 0.5 or path.boundingRect().height() < 0.5:
+                path = None
+        if path is None and self.selection is None:
+            return
+        if record:
+            self.checkpoint(label)
+        self.selection = path
+        self._mask_cache = None
+        self.selection_changed.emit()
+
+    def combine_selection(self, path, mode, label="Select"):
+        """mode: 'new' | 'add' | 'subtract' | 'intersect'"""
+        cur = self.selection
+        if mode == "new" or cur is None:
+            if mode in ("subtract", "intersect"):
+                return
+            new = path
+        elif mode == "add":
+            new = cur.united(path)
+        elif mode == "subtract":
+            new = cur.subtracted(path)
+        else:
+            new = cur.intersected(path)
+        self.set_selection(new.simplified() if new is not None else None, label)
+
+    def select_all(self):
+        self.set_selection(_rect_path(self.rect), "Select All")
+
+    def deselect(self):
+        self.set_selection(None, "Deselect")
+
+    def invert_selection(self):
+        full = _rect_path(self.rect)
+        self.set_selection(full if self.selection is None else full.subtracted(self.selection), "Inverse")
+
+    def selection_mask(self):
+        """(h, w) uint8 mask of the selection (anti-aliased), or None when nothing is selected."""
+        if self.selection is None:
+            return None
+        if self._mask_cache is None:
+            self._mask_cache = path_to_mask(self.selection, self.width, self.height)
+        return self._mask_cache
+
+    def selection_bounds(self):
+        if self.selection is None:
+            return self.rect
+        return self.selection.boundingRect().toAlignedRect().intersected(self.rect)
+
+    # ------------------------------------------------------------ whole-image transforms
+    def _transform_all(self, label, w, h, fn, sel_fn=None):
+        self.checkpoint(label)
+        for l in self.layers:
+            l.image = fn(l.image)
+        self.width, self.height = w, h
+        if self.selection is not None:
+            self.selection = sel_fn(self.selection) if sel_fn else None
+            self._mask_cache = None
+        self.size_changed.emit()
+        self.layers_changed.emit()
+        self.selection_changed.emit()
+        self.changed.emit(QRect())
+
+    def resize_image(self, w, h, smooth=True):
+        mode = Qt.SmoothTransformation if smooth else Qt.FastTransformation
+        sx, sy = w / self.width, h / self.height
+        self._transform_all("Image Size", w, h,
+                            lambda im: im.scaled(w, h, Qt.IgnoreAspectRatio, mode).convertToFormat(LAYER_FORMAT),
+                            lambda p: QTransform.fromScale(sx, sy).map(p))
+
+    def resize_canvas(self, w, h, ax=0.5, ay=0.5, fill=None):
+        """ax, ay: anchor 0..1 (0.5, 0.5 = centre)."""
+        dx, dy = round((w - self.width) * ax), round((h - self.height) * ay)
+
+        def fn(im):
+            out = new_image(w, h)
+            p = QPainter(out)
+            p.drawImage(dx, dy, im)
+            p.end()
+            return out
+        self._transform_all("Canvas Size", w, h, fn, lambda p: p.translated(dx, dy))
+        if fill is not None:
+            bg = self.layers[0]
+            out = new_image(w, h, fill)
+            p = QPainter(out)
+            p.drawImage(0, 0, bg.image)
+            p.end()
+            bg.image = out
+            self.changed.emit(QRect())
+
+    def rotate(self, degrees):
+        w, h = (self.height, self.width) if degrees % 180 else (self.width, self.height)
+        t = QTransform().rotate(degrees)
+        ow, oh = self.width, self.height
+        # map selection through the same transform as the pixels
+        tr = QTransform()
+        if degrees == 90:
+            tr = QTransform(0, 1, -1, 0, oh, 0)
+        elif degrees == 180:
+            tr = QTransform(-1, 0, 0, -1, ow, oh)
+        elif degrees == 270:
+            tr = QTransform(0, -1, 1, 0, 0, ow)
+        self._transform_all(f"Rotate {degrees}°", w, h, lambda im: im.transformed(t).convertToFormat(LAYER_FORMAT),
+                            lambda p: tr.map(p))
+
+    def flip(self, horizontal=True):
+        w, h = self.width, self.height
+        tr = QTransform(-1, 0, 0, 1, w, 0) if horizontal else QTransform(1, 0, 0, -1, 0, h)
+        orient = Qt.Horizontal if horizontal else Qt.Vertical
+        self._transform_all("Flip Horizontal" if horizontal else "Flip Vertical", w, h,
+                            lambda im: im.flipped(orient), lambda p: tr.map(p))
+
+    def crop(self, rect, label="Crop"):
+        rect = QRect(rect).normalized()
+        if rect.width() < 1 or rect.height() < 1:
+            return
+
+        def fn(im):
+            out = new_image(rect.width(), rect.height())
+            p = QPainter(out)
+            p.drawImage(-rect.x(), -rect.y(), im)
+            p.end()
+            return out
+        self._transform_all(label, rect.width(), rect.height(), fn, lambda p: None)
+
+    # ------------------------------------------------------------ layer transforms
+    def transform_layer(self, transform, label="Transform", smooth=True):
+        """Apply a QTransform (document coordinates) to the active layer, or to the selected pixels."""
+        self.checkpoint(label)
+        src = self.layer.image
+        mask = self.selection
+        out = QImage(src)
+        p = QPainter(out)
+        if mask is not None:
+            # lift the selected pixels, clear them, and draw them transformed
+            piece = new_image(self.width, self.height)
+            q = QPainter(piece)
+            q.setClipPath(mask)
+            q.drawImage(0, 0, src)
+            q.end()
+            p.setCompositionMode(QPainter.CompositionMode_Clear)
+            p.setClipPath(mask)
+            p.fillRect(self.rect, Qt.transparent)
+            p.setClipping(False)
+            p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+        else:
+            piece = src
+            p.setCompositionMode(QPainter.CompositionMode_Source)
+            p.fillRect(self.rect, Qt.transparent)
+            p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+        p.setRenderHint(QPainter.SmoothPixmapTransform, smooth)
+        p.setTransform(transform)
+        p.drawImage(0, 0, piece)
+        p.end()
+        self.layer.image = out
+        if mask is not None:
+            self.selection = transform.map(mask)
+            self._mask_cache = None
+            self.selection_changed.emit()
+        self.changed.emit(QRect())
+        self.layers_changed.emit()
+
+    def flip_layer(self, horizontal=True):
+        b = QRectF(self.selection_bounds())
+        c = b.center()
+        t = QTransform().translate(c.x(), c.y()).scale(-1 if horizontal else 1, 1 if horizontal else -1) \
+            .translate(-c.x(), -c.y())
+        self.transform_layer(t, "Flip Layer Horizontal" if horizontal else "Flip Layer Vertical", smooth=False)
+
+    def rotate_layer(self, degrees):
+        b = QRectF(self.selection_bounds())
+        c = b.center()
+        t = QTransform().translate(c.x(), c.y()).rotate(degrees).translate(-c.x(), -c.y())
+        self.transform_layer(t, f"Rotate Layer {degrees}°", smooth=degrees % 90 != 0)
+
+    def trim_bounds(self):
+        """Bounding rect of non-transparent pixels across all layers."""
+        from .imageops import bbox, to_array
+        total = None
+        for l in self.layers:
+            a = to_array(l.image)[..., 3]
+            b = bbox(a > 0)
+            if b:
+                r = QRect(*b)
+                total = r if total is None else total.united(r)
+        return total
+
+
+def _rect_path(rect):
+    p = QPainterPath()
+    p.addRect(QRectF(rect))
+    return p
+
+
+def path_to_mask(path, w, h):
+    img = QImage(w, h, QImage.Format_Alpha8)
+    img.fill(0)
+    p = QPainter(img)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.fillPath(path, QColor(0, 0, 0, 255))
+    p.end()
+    buf = np.frombuffer(img.constBits(), np.uint8, count=img.sizeInBytes())
+    return buf.reshape(h, img.bytesPerLine())[:, :w].copy()
+
+
+def mask_to_path(mask):
+    """(h, w) bool -> QPainterPath outlining the True pixels."""
+    h, w = mask.shape
+    # QBitmap: set (1) bits become the region; in Format_Mono index 1 is black.
+    data = np.where(mask, 0, 255).astype(np.uint8)
+    data = np.ascontiguousarray(data)
+    img = QImage(data.data, w, h, w, QImage.Format_Grayscale8).copy()
+    bm = QBitmap.fromImage(img.convertToFormat(QImage.Format_Mono, Qt.ThresholdDither))
+    region = QRegion(bm)
+    path = QPainterPath()
+    path.addRegion(region)
+    return path.simplified()
+
+
+def rect_path(rect):
+    return _rect_path(rect)

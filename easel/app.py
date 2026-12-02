@@ -1,0 +1,1588 @@
+"""Easel main window."""
+import os
+import sys
+
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSettings, QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import (
+    QAction, QActionGroup, QColor, QDesktopServices, QGuiApplication, QImage, QKeySequence, QPainter, QTransform,
+)
+from PySide6.QtWidgets import (
+    QApplication, QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QListWidget,
+    QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton, QSlider, QSpinBox, QSplitter, QStackedWidget,
+    QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget, QSizePolicy,
+)
+
+from . import APP_NAME, APP_VERSION
+from . import dialogs as dlg
+from . import fileio
+from . import imageops as ops
+from . import theme
+from .canvas import PAINT_TOOLS, SHAPE_TOOLS, CanvasView, ToolOptions
+from .chrome import FloatPanel, ToolGroupButton, icon_file
+from .document import Document, mask_to_path, new_image, rect_path
+from .icons import app_icon, icon
+from .panels import ColorPanel, HistoryPanel, LayersPanel
+
+TOOLS = {
+    # key: (label, tooltip)
+    "move": ("Move", "Move the layer or the selected pixels (V)"),
+    "rect_select": ("Rectangular Marquee", "Select a rectangle (M). Shift adds, Alt subtracts"),
+    "ellipse_select": ("Elliptical Marquee", "Select an ellipse (M). Shift adds, Alt subtracts"),
+    "lasso": ("Lasso", "Select freehand (L). Shift adds, Alt subtracts"),
+    "wand": ("Magic Wand", "Select similar colours (W). Shift adds, Alt subtracts"),
+    "crop": ("Crop", "Crop the image (C): drag a box, then press Enter"),
+    "eyedropper": ("Eyedropper", "Pick a colour (I). Alt+click picks the background colour"),
+    "brush": ("Brush", "Paint with a soft or hard brush (B). Shift+click draws a straight line"),
+    "pencil": ("Pencil", "Paint hard-edged pixels (B)"),
+    "clone": ("Clone Stamp", "Copy pixels from one place to another (S). Alt+click sets the source"),
+    "eraser": ("Eraser", "Erase to transparency (E)"),
+    "fill": ("Paint Bucket", "Fill an area of similar colour (G)"),
+    "gradient": ("Gradient", "Drag to draw a gradient (G). Shift snaps to 45°"),
+    "text": ("Text", "Click to add text on a new layer (T)"),
+    "rect": ("Rectangle", "Draw a rectangle (U). Shift makes a square"),
+    "ellipse": ("Ellipse", "Draw an ellipse (U). Shift makes a circle"),
+    "line": ("Line", "Draw a line (U). Shift snaps to 45°"),
+    "arrow": ("Arrow", "Draw an arrow (U)"),
+    "hand": ("Hand", "Scroll by dragging (H, or hold Space)"),
+    "zoom": ("Zoom", "Click to zoom in, Alt+click to zoom out (Z)"),
+}
+TOOL_GROUPS = [["move"], None, ["rect_select", "ellipse_select"], ["lasso"], ["wand"], ["crop"], None,
+               ["brush", "pencil"], ["clone"], ["eraser"], ["fill", "gradient"], None,
+               ["text"], ["rect", "ellipse", "line", "arrow"], ["eyedropper"], None, ["hand"], ["zoom"]]
+TOOL_KEYS = {"V": ["move"], "M": ["rect_select", "ellipse_select"], "L": ["lasso"], "W": ["wand"], "C": ["crop"],
+             "I": ["eyedropper"], "B": ["brush", "pencil"], "S": ["clone"], "E": ["eraser"],
+             "G": ["fill", "gradient"], "T": ["text"], "U": ["rect", "ellipse", "line", "arrow"], "H": ["hand"],
+             "Z": ["zoom"]}
+
+ADJUSTMENTS = {
+    # key: (title, fn, params, checks)
+    "brightness": ("Brightness / Contrast", ops.brightness_contrast,
+                   [("brightness", "Brightness", -100, 100, 0, 0), ("contrast", "Contrast", -100, 100, 0, 0)], []),
+    "levels": ("Levels", ops.levels,
+               [("in_black", "Input black", 0, 254, 0, 0), ("in_white", "Input white", 1, 255, 255, 0),
+                ("gamma", "Midtones (gamma)", 0.1, 5.0, 1.0, 2), ("out_black", "Output black", 0, 255, 0, 0),
+                ("out_white", "Output white", 0, 255, 255, 0)], []),
+    "exposure": ("Exposure", ops.exposure,
+                 [("stops", "Exposure (stops)", -5.0, 5.0, 0.0, 2), ("gamma", "Gamma", 0.1, 5.0, 1.0, 2)], []),
+    "hue": ("Hue / Saturation", ops.hue_saturation,
+            [("hue", "Hue", -180, 180, 0, 0), ("saturation", "Saturation", -100, 100, 0, 0),
+             ("lightness", "Lightness", -100, 100, 0, 0)], [("colorize", "Colorize", False)]),
+    "balance": ("Color Balance", ops.color_balance,
+                [("cyan_red", "Cyan ↔ Red", -100, 100, 0, 0), ("magenta_green", "Magenta ↔ Green", -100, 100, 0, 0),
+                 ("yellow_blue", "Yellow ↔ Blue", -100, 100, 0, 0)], []),
+    "vibrance": ("Vibrance", ops.vibrance, [("amount", "Vibrance", -100, 100, 30, 0)], []),
+    "threshold": ("Threshold", ops.threshold, [("level", "Level", 1, 255, 128, 0)], []),
+    "posterize": ("Posterize", ops.posterize, [("levels_", "Levels", 2, 64, 4, 0)], []),
+    "gaussian": ("Gaussian Blur", ops.gaussian_blur, [("radius", "Radius (px)", 0.0, 250.0, 4.0, 1)], []),
+    "box": ("Box Blur", ops.box_blur, [("radius", "Radius (px)", 0, 250, 4, 0)], []),
+    "motion": ("Motion Blur", ops.motion_blur,
+               [("distance", "Distance (px)", 1, 200, 20, 0), ("angle", "Angle (°)", -180, 180, 0, 0)], []),
+    "unsharp": ("Unsharp Mask", ops.unsharp,
+                [("amount", "Amount (%)", 1, 500, 100, 0), ("radius", "Radius (px)", 0.1, 100.0, 2.0, 1),
+                 ("thresh", "Threshold", 0, 255, 0, 0)], []),
+    "noise": ("Add Noise", ops.add_noise, [("amount", "Amount (%)", 0, 100, 10, 0)], [("mono", "Monochromatic", True)]),
+    "median": ("Median (Reduce Noise)", ops.median, [("radius", "Radius (px)", 1, 5, 1, 0)], []),
+    "pixelate": ("Pixelate", ops.pixelate, [("size", "Cell size (px)", 2, 200, 10, 0)], []),
+    "vignette": ("Vignette", ops.vignette,
+                 [("amount", "Amount (%)", 0, 100, 50, 0), ("size", "Size", 0, 100, 60, 0)], []),
+}
+INSTANT = {
+    "invert": ("Invert", ops.invert), "desaturate": ("Desaturate", ops.desaturate), "sepia": ("Sepia", ops.sepia),
+    "auto_levels": ("Auto Levels", ops.auto_levels), "sharpen": ("Sharpen", ops.sharpen),
+    "emboss": ("Emboss", ops.emboss), "edges": ("Find Edges", ops.find_edges),
+}
+
+
+def settings():
+    path = os.environ.get("EASEL_SETTINGS")
+    return QSettings(path, QSettings.IniFormat) if path else QSettings("Easel", "Easel")
+
+
+class WelcomePage(QWidget):
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        lay = QVBoxLayout(self)
+        lay.setAlignment(Qt.AlignCenter)
+        self.title = QLabel(APP_NAME)
+        self.title.setAlignment(Qt.AlignCenter)
+        self.sub = QLabel("Create a new image, open one, or drop files here.")
+        self.sub.setAlignment(Qt.AlignCenter)
+        lay.addWidget(self.title)
+        lay.addWidget(self.sub)
+        row = QHBoxLayout()
+        row.setAlignment(Qt.AlignCenter)
+        self.btns = []
+        for text, fn in (("New Image…", win.new_image), ("Open…", win.open_dialog),
+                         ("Paste from Clipboard", win.new_from_clipboard)):
+            b = QPushButton(text)
+            b.clicked.connect(fn)
+            b.setCursor(Qt.PointingHandCursor)
+            row.addWidget(b)
+            self.btns.append(b)
+        lay.addSpacing(16)
+        lay.addLayout(row)
+        self.recent_label = QLabel("Recent")
+        self.recent_label.setAlignment(Qt.AlignCenter)
+        lay.addWidget(self.recent_label)
+        self.recent = QListWidget()
+        self.recent.setFixedSize(520, 220)
+        self.recent.itemActivated.connect(lambda it: win.open_paths([it.data(Qt.UserRole)]))
+        self.recent.itemClicked.connect(lambda it: win.open_paths([it.data(Qt.UserRole)]))
+        lay.addWidget(self.recent, 0, Qt.AlignHCenter)
+
+    def refresh(self, recent):
+        self.recent.clear()
+        for p in recent:
+            it = QListWidgetItem(f"{os.path.basename(p)}   —   {os.path.dirname(p)}")
+            it.setData(Qt.UserRole, p)
+            it.setToolTip(p)
+            self.recent.addItem(it)
+        self.recent.setVisible(bool(recent))
+        self.recent_label.setVisible(bool(recent))
+
+    def restyle(self):
+        t = theme.current
+        self.title.setStyleSheet(f"font-size:30px; font-weight:600; color:{t['text']};")
+        self.sub.setStyleSheet(f"color:{t['subtext']}; font-size:14px;")
+        self.recent_label.setStyleSheet(f"color:{t['muted']}; margin-top:18px;")
+        self.recent.setStyleSheet(f"QListWidget {{ border:1px solid {t['border']}; border-radius:12px; padding:4px;"
+                                  f" background:{t['base']}; color:{t['text']}; }}"
+                                  "QListWidget::item { padding:6px 8px; border-radius:6px; }"
+                                  f"QListWidget::item:hover {{ background:{t['hover']}; }}")
+        for i, b in enumerate(self.btns):
+            primary = i == 0
+            b.setStyleSheet(
+                f"QPushButton {{ padding:9px 18px; border-radius:10px; font-size:13px;"
+                f" background:{t['accent'] if primary else t['base']}; color:{t['accent_text'] if primary else t['text']};"
+                f" border:1px solid {t['accent'] if primary else t['border']}; }}"
+                f"QPushButton:hover {{ background:{t['checked_fg'] if primary else t['hover']}; }}")
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.settings = settings()
+        self.opts = ToolOptions()
+        self._load_tool_settings()
+        self.theme_mode = self.settings.value("theme", "system")
+        theme.apply(QApplication.instance(), self.theme_mode)
+        self.setWindowIcon(app_icon())
+        self.setAcceptDrops(True)
+        self.tool = "brush"
+        self.group_last = {}
+        self.actions_with_icons = []
+        self._build_actions()
+        self._build_menu()
+        self._build_ui()
+        self._apply_styles()
+        self.set_tool("brush")
+        self._doc_switched()
+        geo = self.settings.value("geometry")
+        if geo is not None:
+            self.restoreGeometry(geo)
+        else:
+            self.resize(1440, 900)
+
+    # ------------------------------------------------------------ helpers
+    @property
+    def view(self):
+        w = self.tabs.currentWidget() if hasattr(self, "tabs") else None
+        return w if isinstance(w, CanvasView) else None
+
+    @property
+    def doc(self):
+        v = self.view
+        return v.doc if v else None
+
+    def _act(self, text, fn, shortcut=None, icon_name=None, tip=None, checkable=False):
+        a = QAction(text, self)
+        if shortcut:
+            if isinstance(shortcut, (list, tuple)):
+                a.setShortcuts([QKeySequence(s) for s in shortcut])
+            else:
+                a.setShortcut(QKeySequence(shortcut))
+        if icon_name:
+            a.setIcon(icon(icon_name))
+            a.setProperty("icon_name", icon_name)
+            self.actions_with_icons.append(a)
+        if tip:
+            a.setToolTip(tip)
+        a.setCheckable(checkable)
+        a.triggered.connect(lambda checked=False: fn())
+        self.addAction(a)
+        return a
+
+    def _need_doc(fn):
+        def wrapper(self, *a, **kw):
+            if self.doc is None:
+                return
+            return fn(self, *a, **kw)
+        wrapper.__name__ = fn.__name__
+        return wrapper
+
+    # ------------------------------------------------------------ actions & menus
+    def _build_actions(self):
+        A = self._act
+        self.act_new = A("&New…", self.new_image, "Ctrl+N", "new", "New image (Ctrl+N)")
+        self.act_new_clip = A("New from &Clipboard", self.new_from_clipboard, "Ctrl+Alt+N")
+        self.act_open = A("&Open…", self.open_dialog, "Ctrl+O", "open", "Open (Ctrl+O)")
+        self.act_open_layers = A("Open as &Layers…", self.open_as_layers, "Ctrl+Shift+O")
+        self.act_save = A("&Save", self.save, "Ctrl+S", "save", "Save (Ctrl+S)")
+        self.act_save_as = A("Save &As…", self.save_as, "Ctrl+Shift+S")
+        self.act_export = A("&Export As…", self.export, "Ctrl+Alt+S", "export", "Export as PNG, JPEG, WebP… (Ctrl+Alt+S)")
+        self.act_close = A("&Close", self.close_tab, "Ctrl+W")
+        self.act_close_all = A("Close A&ll", self.close_all, "Ctrl+Shift+W")
+        self.act_quit = A("E&xit", self.close, "Ctrl+Q")
+        self.act_undo = A("&Undo", lambda: self.doc and self._undo(), "Ctrl+Z", "undo", "Undo (Ctrl+Z)")
+        self.act_redo = A("&Redo", lambda: self.doc and self._redo(), ["Ctrl+Y", "Ctrl+Shift+Z"], "redo",
+                          "Redo (Ctrl+Y)")
+        self.act_cut = A("Cu&t", self.cut, "Ctrl+X")
+        self.act_copy = A("&Copy", self.copy, "Ctrl+C")
+        self.act_copy_merged = A("Copy &Merged", lambda: self.copy(merged=True), "Ctrl+Shift+C")
+        self.act_paste = A("&Paste as New Layer", self.paste, "Ctrl+V")
+        self.act_clear = A("C&lear", self.clear, "Delete")
+        self.act_fill_fg = A("Fill with &Foreground Colour", lambda: self.fill_selection(False), "Alt+Backspace")
+        self.act_fill_bg = A("Fill with &Background Colour", lambda: self.fill_selection(True), "Ctrl+Backspace")
+        self.act_stroke = A("&Stroke Selection…", self.stroke_selection)
+        # image
+        self.act_image_size = A("&Image Size…", self.image_size, "Ctrl+Alt+I")
+        self.act_canvas_size = A("&Canvas Size…", self.canvas_size, "Ctrl+Alt+C")
+        self.act_rot_cw = A("Rotate 90° &Clockwise", lambda: self.doc and self.doc.rotate(90))
+        self.act_rot_ccw = A("Rotate 90° C&ounter-clockwise", lambda: self.doc and self.doc.rotate(270))
+        self.act_rot_180 = A("Rotate &180°", lambda: self.doc and self.doc.rotate(180))
+        self.act_flip_h = A("Flip &Horizontal", lambda: self.doc and self.doc.flip(True))
+        self.act_flip_v = A("Flip &Vertical", lambda: self.doc and self.doc.flip(False))
+        self.act_crop_sel = A("Crop to &Selection", self.crop_to_selection)
+        self.act_trim = A("&Trim Transparent Edges", self.trim)
+        # layer
+        self.act_new_layer = A("&New Layer", lambda: self.doc and self.doc.add_layer(), "Ctrl+Shift+N")
+        self.act_dup_layer = A("&Duplicate Layer", lambda: self.doc and self.doc.duplicate_layer(), "Ctrl+J")
+        self.act_layer_from_sel = A("Layer via C&ut", self.layer_via_cut, "Ctrl+Shift+J")
+        self.act_rename_layer = A("&Rename Layer…", lambda: self.layers.rename(), "F2")
+        self.act_delete_layer = A("De&lete Layer", lambda: self.doc and self.doc.delete_layer())
+        self.act_merge_down = A("&Merge Down", lambda: self.doc and self.doc.merge_down(), "Ctrl+E")
+        self.act_merge_visible = A("Merge &Visible", lambda: self.doc and self.doc.merge_visible(), "Ctrl+Shift+E")
+        self.act_flatten = A("&Flatten Image", lambda: self.doc and self.doc.flatten())
+        self.act_raise = A("Bring &Forward", lambda: self.doc and self.doc.move_layer(self.doc.active, self.doc.active + 1),
+                           "Ctrl+]")
+        self.act_lower = A("Send &Backward", lambda: self.doc and self.doc.move_layer(self.doc.active, self.doc.active - 1),
+                           "Ctrl+[")
+        self.act_transform = A("&Transform…", self.transform, "Ctrl+T")
+        self.act_layer_flip_h = A("Flip Layer Horizontal", lambda: self.doc and self.doc.flip_layer(True))
+        self.act_layer_flip_v = A("Flip Layer Vertical", lambda: self.doc and self.doc.flip_layer(False))
+        self.act_layer_rot_cw = A("Rotate Layer 90° Clockwise", lambda: self.doc and self.doc.rotate_layer(90))
+        self.act_layer_rot_ccw = A("Rotate Layer 90° Counter-clockwise", lambda: self.doc and self.doc.rotate_layer(-90))
+        self.act_lock_layer = A("Lock &Transparent Pixels", lambda: self.doc and self.layers._toggle_lock(), "/")
+        # select
+        self.act_sel_all = A("&All", lambda: self.doc and self.doc.select_all(), "Ctrl+A")
+        self.act_deselect = A("&Deselect", lambda: self.doc and self.doc.deselect(), "Ctrl+D")
+        self.act_sel_inv = A("&Inverse", lambda: self.doc and self.doc.invert_selection(), "Ctrl+Shift+I")
+        self.act_sel_opaque = A("Select Layer &Pixels", self.select_opaque)
+        self.act_sel_grow = A("&Grow…", lambda: self.modify_selection(True))
+        self.act_sel_shrink = A("&Shrink…", lambda: self.modify_selection(False))
+        self.act_sel_feather = A("&Feather…", self.feather_selection, "Shift+F6")
+        # adjustments / filters
+        self.adjust_actions = {}
+        shortcuts = {"brightness": None, "levels": "Ctrl+L", "hue": "Ctrl+U", "balance": "Ctrl+B"}
+        for key, (title, *_rest) in ADJUSTMENTS.items():
+            self.adjust_actions[key] = A(title + "…", lambda k=key: self.adjust(k), shortcuts.get(key))
+        inst_short = {"invert": "Ctrl+I", "desaturate": "Ctrl+Shift+U", "auto_levels": "Ctrl+Shift+L"}
+        for key, (title, fn) in INSTANT.items():
+            self.adjust_actions[key] = A(title, lambda k=key: self.instant(k), inst_short.get(key))
+        # view
+        self.act_zoom_in = A("Zoom &In", lambda: self.view and self.view.zoom_in(), ["Ctrl++", "Ctrl+="], "zoom_in",
+                             "Zoom in (Ctrl++)")
+        self.act_zoom_out = A("Zoom &Out", lambda: self.view and self.view.zoom_out(), "Ctrl+-", "zoom_out",
+                              "Zoom out (Ctrl+-)")
+        self.act_fit = A("&Fit on Screen", lambda: self.view and self.view.fit(), "Ctrl+0", "fit", "Fit on screen (Ctrl+0)")
+        self.act_actual = A("&Actual Pixels (100%)", lambda: self.view and self.view.set_zoom(1.0), "Ctrl+1")
+        self.act_grid = A("Pixel &Grid", self.toggle_grid, checkable=True)
+        self.act_grid.setChecked(self.settings.value("pixel_grid", True, type=bool))
+        self.act_fullscreen = A("&Full Screen", self.toggle_fullscreen, "F11")
+        self.theme_group = QActionGroup(self)
+        self.theme_actions = {}
+        for mode, label in (("system", "Match &Windows"), ("light", "&Light"), ("dark", "&Dark")):
+            a = QAction(label, self, checkable=True)
+            a.setChecked(mode == self.theme_mode)
+            a.triggered.connect(lambda c=False, m=mode: self.set_theme(m))
+            self.theme_group.addAction(a)
+            self.theme_actions[mode] = a
+        self.act_theme_toggle = A("Toggle Theme", self.toggle_theme, None, "moon", "Light / dark theme")
+        self.act_shortcuts = A("&Keyboard Shortcuts", self.show_shortcuts, "F1")
+        self.act_about = A(f"&About {APP_NAME}", self.about)
+        # colour / brush keys
+        A("Swap Colours", self.opts.swap, "X")
+        A("Default Colours", self.opts.reset_colors, "D")
+        A("Smaller Brush", lambda: self._brush_size(-1), "[")
+        A("Bigger Brush", lambda: self._brush_size(1), "]")
+        A("Softer Brush", lambda: self._hardness(-0.25), "Shift+[")
+        A("Harder Brush", lambda: self._hardness(0.25), "Shift+]")
+        for n in range(10):
+            A(f"Opacity {n or 10}0%", lambda n=n: self._set_opacity((n or 10) / 10), str(n))
+        # tools
+        self.tool_actions = {}
+        self.tool_group = QActionGroup(self)
+        for key, (label, tip) in TOOLS.items():
+            a = QAction(label, self, checkable=True)
+            a.setIcon(icon(key))
+            a.setProperty("icon_name", key)
+            a.setToolTip(tip)
+            a.triggered.connect(lambda c=False, k=key: self.set_tool(k))
+            self.tool_group.addAction(a)
+            self.tool_actions[key] = a
+            self.actions_with_icons.append(a)
+        for letter, group in TOOL_KEYS.items():
+            A(f"Tool {letter}", lambda g=group: self._tool_key(g, False), letter)
+            if len(group) > 1:
+                A(f"Cycle tool {letter}", lambda g=group: self._tool_key(g, True), "Shift+" + letter)
+        self.act_menu = A("Menu", lambda: self.menu_btn.showMenu(), ["Alt+F", "F10"])
+
+    def _build_menu(self):
+        m = QMenu(self)
+        self.app_menu = m
+        f = m.addMenu("&File")
+        f.addActions([self.act_new, self.act_new_clip, self.act_open])
+        self.recent_menu = f.addMenu("Open &Recent")
+        self.recent_menu.aboutToShow.connect(self._fill_recent_menu)
+        f.addAction(self.act_open_layers)
+        f.addSeparator()
+        f.addActions([self.act_save, self.act_save_as, self.act_export])
+        f.addSeparator()
+        f.addActions([self.act_close, self.act_close_all])
+        f.addSeparator()
+        f.addAction(self.act_quit)
+        e = m.addMenu("&Edit")
+        e.addActions([self.act_undo, self.act_redo])
+        e.addSeparator()
+        e.addActions([self.act_cut, self.act_copy, self.act_copy_merged, self.act_paste, self.act_clear])
+        e.addSeparator()
+        e.addActions([self.act_fill_fg, self.act_fill_bg, self.act_stroke])
+        i = m.addMenu("&Image")
+        adj = i.addMenu("&Adjustments")
+        for k in ("brightness", "levels", "exposure", None, "hue", "balance", "vibrance", None, "auto_levels",
+                  "desaturate", "sepia", "invert", None, "threshold", "posterize"):
+            adj.addSeparator() if k is None else adj.addAction(self.adjust_actions[k])
+        i.addSeparator()
+        i.addActions([self.act_image_size, self.act_canvas_size])
+        rot = i.addMenu("&Rotate && Flip")
+        rot.addActions([self.act_rot_cw, self.act_rot_ccw, self.act_rot_180])
+        rot.addSeparator()
+        rot.addActions([self.act_flip_h, self.act_flip_v])
+        i.addSeparator()
+        i.addActions([self.act_crop_sel, self.act_trim])
+        i.addSeparator()
+        i.addAction(self.act_flatten)
+        l = m.addMenu("&Layer")
+        l.addActions([self.act_new_layer, self.act_dup_layer, self.act_layer_from_sel, self.act_rename_layer,
+                      self.act_delete_layer])
+        l.addSeparator()
+        l.addActions([self.act_raise, self.act_lower])
+        l.addSeparator()
+        l.addAction(self.act_transform)
+        tr = l.addMenu("Rotate && Flip Layer")
+        tr.addActions([self.act_layer_rot_cw, self.act_layer_rot_ccw, self.act_layer_flip_h, self.act_layer_flip_v])
+        l.addAction(self.act_lock_layer)
+        l.addSeparator()
+        l.addActions([self.act_merge_down, self.act_merge_visible, self.act_flatten])
+        s = m.addMenu("&Select")
+        s.addActions([self.act_sel_all, self.act_deselect, self.act_sel_inv])
+        s.addSeparator()
+        s.addAction(self.act_sel_opaque)
+        mod = s.addMenu("&Modify")
+        mod.addActions([self.act_sel_grow, self.act_sel_shrink, self.act_sel_feather])
+        fl = m.addMenu("Fi&lter")
+        blur = fl.addMenu("&Blur")
+        blur.addActions([self.adjust_actions[k] for k in ("gaussian", "box", "motion")])
+        sharp = fl.addMenu("&Sharpen")
+        sharp.addActions([self.adjust_actions[k] for k in ("sharpen", "unsharp")])
+        noise = fl.addMenu("&Noise")
+        noise.addActions([self.adjust_actions[k] for k in ("noise", "median")])
+        sty = fl.addMenu("S&tylize")
+        sty.addActions([self.adjust_actions[k] for k in ("emboss", "edges", "pixelate", "vignette")])
+        v = m.addMenu("&View")
+        v.addActions([self.act_zoom_in, self.act_zoom_out, self.act_fit, self.act_actual])
+        v.addSeparator()
+        v.addAction(self.act_grid)
+        th = v.addMenu("&Theme")
+        th.addActions(list(self.theme_actions.values()))
+        v.addAction(self.act_fullscreen)
+        h = m.addMenu("&Help")
+        h.addActions([self.act_shortcuts, self.act_about])
+
+    def _build_ui(self):
+        # ---- slim top bar
+        tb = QToolBar("Main")
+        tb.setObjectName("mainToolbar")
+        tb.setMovable(False)
+        tb.setIconSize(QSize(18, 18))
+        self.menu_btn = QToolButton()
+        self.menu_btn.setToolTip("Menu (Alt+F)")
+        self.menu_btn.setPopupMode(QToolButton.InstantPopup)
+        self.menu_btn.setProperty("icon_name", "menu")
+        self.menu_btn.setIcon(icon("menu"))
+        self.menu_btn.setMenu(self.app_menu)
+        tb.addWidget(self.menu_btn)
+        title = QLabel(APP_NAME)
+        title.setObjectName("appTitle")
+        tb.addWidget(title)
+        tb.addSeparator()
+        tb.addActions([self.act_new, self.act_open, self.act_save, self.act_export])
+        tb.addSeparator()
+        tb.addActions([self.act_undo, self.act_redo])
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        tb.addWidget(spacer)
+        tb.addAction(self.act_zoom_out)
+        self.zoom_label = QLabel("")
+        self.zoom_label.setObjectName("zoomLabel")
+        self.zoom_label.setAlignment(Qt.AlignCenter)
+        self.zoom_label.setMinimumWidth(56)
+        tb.addWidget(self.zoom_label)
+        tb.addAction(self.act_zoom_in)
+        tb.addAction(self.act_fit)
+        tb.addSeparator()
+        tb.addAction(self.act_theme_toggle)
+        self.addToolBar(Qt.TopToolBarArea, tb)
+        self.main_tb = tb
+        self.addToolBarBreak()
+        # ---- tool options bar
+        self.opts_bar = QToolBar("Tool Options")
+        self.opts_bar.setObjectName("optsBar")
+        self.opts_bar.setMovable(False)
+        self.addToolBar(Qt.TopToolBarArea, self.opts_bar)
+        # ---- tool palette
+        self.palette = FloatPanel(vertical=True)
+        self.tool_buttons = []
+        for group in TOOL_GROUPS:
+            if group is None:
+                self.palette.add_separator()
+                continue
+            b = ToolGroupButton([self.tool_actions[k] for k in group])
+            self.palette.lay.addWidget(b)
+            self.tool_buttons.append(b)
+        self.palette.lay.addStretch(1)
+        left = QWidget()
+        ll = QVBoxLayout(left)
+        ll.setContentsMargins(2, 0, 0, 0)
+        ll.addWidget(self.palette)
+        ll.addStretch(1)
+        # ---- documents
+        self.tabs = QTabWidget()
+        self.tabs.setTabsClosable(True)
+        self.tabs.setMovable(True)
+        self.tabs.setDocumentMode(True)
+        self.tabs.tabCloseRequested.connect(lambda i: self.close_tab(i))
+        self.tabs.currentChanged.connect(lambda i: self._doc_switched())
+        self.welcome = WelcomePage(self)
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self.welcome)
+        self.stack.addWidget(self.tabs)
+        # ---- right panels
+        right = QWidget()
+        right.setObjectName("rightPanel")
+        rl = QVBoxLayout(right)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(0)
+        self.color_panel = ColorPanel(self.opts)
+        rl.addWidget(self.color_panel)
+        self.side_tabs = QTabWidget()
+        self.side_tabs.setDocumentMode(True)
+        self.layers = LayersPanel()
+        self.history = HistoryPanel()
+        self.side_tabs.addTab(self.layers, "Layers")
+        self.side_tabs.addTab(self.history, "History")
+        rl.addWidget(self.side_tabs, 1)
+        right.setMinimumWidth(270)
+        self.split = QSplitter(Qt.Horizontal)
+        self.split.addWidget(self.stack)
+        self.split.addWidget(right)
+        self.split.setStretchFactor(0, 1)
+        self.split.setStretchFactor(1, 0)
+        self.split.setSizes([1100, 300])
+        self.split.setChildrenCollapsible(False)
+        central = QWidget()
+        cl = QHBoxLayout(central)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(0)
+        cl.addWidget(left)
+        cl.addWidget(self.split, 1)
+        self.setCentralWidget(central)
+        # ---- status
+        sb = self.statusBar()
+        self.st_size = QLabel()
+        self.st_cursor = QLabel()
+        self.st_hint = QLabel()
+        sb.addWidget(self.st_size)
+        sb.addWidget(self.st_cursor)
+        sb.addWidget(self.st_hint, 1)
+        self.hint_timer = QTimer(self, singleShot=True, interval=6000, timeout=lambda: self.st_hint.setText(""))
+        self.opts.changed.connect(self._save_tool_settings)
+        self.opts.colors_changed.connect(self._save_tool_settings)
+        self._refresh_recent()
+
+    # ------------------------------------------------------------ styles
+    def _apply_styles(self):
+        t = theme.current
+        close = icon_file("close", t["icon_soft"])
+        close_hover = icon_file("close", t["text"])
+        spin = (f"background:{t['input']}; border:1px solid {t['border']}; border-radius:6px; padding:3px 6px;"
+                f" color:{t['text']};")
+        self.setStyleSheet(
+            f"QMainWindow {{ background:{t['chrome']}; }}"
+            f"QToolBar {{ background:{t['toolbar']}; border:none; spacing:2px; padding:5px 8px 3px 8px; }}"
+            f"QToolBar#optsBar {{ border-bottom:1px solid {t['border']}; padding:3px 10px 5px 10px; spacing:6px; }}"
+            f"QToolBar::separator {{ background:{t['border']}; width:1px; margin:6px 6px; }}"
+            f"QToolBar QToolButton {{ padding:5px; border:none; border-radius:8px; color:{t['text']}; }}"
+            f"QToolBar QToolButton:hover {{ background:{t['hover']}; }}"
+            f"QToolBar QToolButton:pressed {{ background:{t['checked_bg']}; }}"
+            f"QToolBar QToolButton:checked {{ background:{t['checked_bg']}; color:{t['checked_fg']}; }}"
+            "QToolBar QToolButton::menu-indicator { image:none; width:0; }"
+            f"QToolBar QLabel {{ color:{t['subtext']}; }}"
+            f"QLabel#appTitle {{ color:{t['text']}; font-size:14px; font-weight:600; padding:0 6px 0 2px; }}"
+            f"QLabel#zoomLabel {{ color:{t['text']}; }}"
+            f"QLabel#toolName {{ color:{t['text']}; font-weight:600; padding-right:6px; }}"
+            f"QLabel#mutedLabel {{ color:{t['muted']}; font-size:11px; }}"
+            f"QSpinBox, QDoubleSpinBox, QLineEdit#hexEdit {{ {spin} }}"
+            "QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button"
+            " { width:0; border:none; }"
+            f"QComboBox {{ {spin} padding:3px 8px; }}"
+            "QComboBox::drop-down { border:none; width:18px; }"
+            f"QComboBox QAbstractItemView {{ background:{t['base']}; color:{t['text']}; border:1px solid {t['border']};"
+            f" selection-background-color:{t['hover']}; selection-color:{t['text']}; }}"
+            f"QCheckBox {{ color:{t['text']}; }}"
+            f"QSlider::groove:horizontal {{ height:4px; background:{t['border']}; border-radius:2px; }}"
+            f"QSlider::sub-page:horizontal {{ background:{t['accent']}; border-radius:2px; }}"
+            f"QSlider::handle:horizontal {{ background:{t['base']}; border:1px solid {t['thumb_frame']}; width:12px;"
+            " height:12px; margin:-5px 0; border-radius:7px; }"
+            f"QWidget#rightPanel {{ background:{t['panel']}; border-left:1px solid {t['border']}; }}"
+            f"QSplitter::handle {{ background:{t['border']}; width:1px; }}"
+            f"QStatusBar {{ background:{t['chrome']}; border:none; color:{t['muted']}; font-size:12px; }}"
+            "QStatusBar::item { border:none; }"
+            "QStatusBar QLabel { padding:2px 10px; }"
+            f"QMenu {{ background:{t['base']}; color:{t['text']}; border:1px solid {t['border']}; padding:5px 4px; }}"
+            "QMenu::item { padding:6px 28px 6px 12px; border-radius:6px; margin:0 2px; }"
+            "QMenu::item:has-icon, QMenu::item:checkable { padding-left:6px; }"
+            f"QMenu::item:selected {{ background:{t['hover']}; color:{t['text']}; }}"
+            f"QMenu::item:disabled {{ color:{t['icon_disabled']}; }}"
+            f"QMenu::separator {{ height:1px; background:{t['border']}; margin:5px 10px; }}"
+            f"QToolTip {{ background:{t['tooltip_bg']}; color:{t['tooltip_text']}; border:none; padding:5px 8px;"
+            " border-radius:6px; }"
+            f"QScrollBar:vertical {{ background:transparent; width:12px; margin:2px; }}"
+            f"QScrollBar:horizontal {{ background:transparent; height:12px; margin:2px; }}"
+            f"QScrollBar::handle {{ background:{t['scroll']}; border-radius:4px; min-height:30px; min-width:30px; }}"
+            f"QScrollBar::handle:hover {{ background:{t['muted']}; }}"
+            "QScrollBar::add-line, QScrollBar::sub-line { width:0; height:0; }"
+            "QScrollBar::add-page, QScrollBar::sub-page { background:transparent; }"
+        )
+        tabcss = (
+            f"QTabWidget::pane {{ border:none; }}"
+            f"QTabBar {{ background:{t['chrome']}; }}"
+            f"QTabBar::tab {{ padding:6px 8px 6px 10px; min-width:90px; max-width:240px; background:{t['tab_bg']};"
+            f" border:none; border-radius:8px; margin:2px 2px 6px 2px; color:{t['subtext']}; }}"
+            f"QTabBar::tab:first {{ margin-left:8px; }}"
+            f"QTabBar::tab:selected {{ background:{t['tab_sel']}; color:{t['text']}; border:1px solid {t['border']}; }}"
+            f"QTabBar::tab:hover:!selected {{ background:{t['tab_hover']}; }}"
+            f"QTabBar::close-button {{ image:url({close}); subcontrol-position:right; margin:2px; padding:2px;"
+            " border-radius:4px; width:10px; height:10px; }"
+            f"QTabBar::close-button:hover {{ image:url({close_hover}); background:{t['hover']}; }}"
+            f"QTabBar QToolButton {{ background:{t['chrome']}; border:none; }}")
+        self.tabs.setStyleSheet(tabcss)
+        self.side_tabs.setStyleSheet(
+            f"QTabWidget::pane {{ border:none; border-top:1px solid {t['border']}; }}"
+            f"QTabBar {{ background:{t['panel']}; }}"
+            f"QTabBar::tab {{ padding:7px 14px; background:transparent; border:none; color:{t['muted']};"
+            " margin:4px 2px 0 2px; }"
+            f"QTabBar::tab:first {{ margin-left:10px; }}"
+            f"QTabBar::tab:selected {{ color:{t['text']}; border-bottom:2px solid {t['accent']}; }}"
+            f"QTabBar::tab:hover:!selected {{ color:{t['text']}; }}")
+        self.palette.restyle()
+        self.layers.restyle()
+        self.history.restyle()
+        self.welcome.restyle()
+        self.welcome.setStyleSheet(f"background:{t['canvas']};")
+        for a in self.actions_with_icons:
+            a.setIcon(icon(a.property("icon_name")))
+        self.menu_btn.setIcon(icon("menu"))
+        self.act_theme_toggle.setIcon(icon("sun" if t["name"] == "dark" else "moon"))
+        for i in range(self.tabs.count()):
+            self.tabs.widget(i).viewport().update()
+        self.color_panel.update()
+
+    def set_theme(self, mode):
+        self.theme_mode = mode
+        self.settings.setValue("theme", mode)
+        theme.apply(QApplication.instance(), mode)
+        self.theme_actions[mode].setChecked(True)
+        self._apply_styles()
+        self._build_options()
+
+    def toggle_theme(self):
+        self.set_theme("light" if theme.current["name"] == "dark" else "dark")
+
+    # ------------------------------------------------------------ tools
+    def set_tool(self, key):
+        self.tool = key
+        self.tool_actions[key].setChecked(True)
+        for g in TOOL_GROUPS:
+            if g and key in g:
+                self.group_last[tuple(g)] = key
+        for i in range(self.tabs.count()):
+            self.tabs.widget(i).set_tool(key)
+        self._build_options()
+
+    def _tool_key(self, group, cycle):
+        cur = self.group_last.get(tuple(group), group[0])
+        if cycle and self.tool in group:
+            cur = group[(group.index(self.tool) + 1) % len(group)]
+        elif cycle:
+            cur = group[0]
+        self.set_tool(cur)
+
+    def _brush_size(self, direction):
+        s = self.opts.size
+        step = 1 if s < 10 else 5 if s < 50 else 10 if s < 100 else 25 if s < 200 else 50
+        self.opts.set(size=max(1, min(2000, s + direction * step)))
+        self._build_options()
+
+    def _hardness(self, d):
+        self.opts.set(hardness=max(0.0, min(1.0, self.opts.hardness + d)))
+        self._build_options()
+
+    def _set_opacity(self, v):
+        self.opts.set(opacity=v)
+        self._build_options()
+
+    def _build_options(self):
+        bar = self.opts_bar
+        bar.clear()
+        o = self.opts
+        tool = self.tool
+        name = QLabel(TOOLS[tool][0])
+        name.setObjectName("toolName")
+        bar.addWidget(name)
+        bar.addSeparator()
+
+        def spin(label, lo, hi, val, suffix, fn, width=78, slider=False):
+            bar.addWidget(QLabel(label))
+            s = QSpinBox()
+            s.setRange(lo, hi)
+            s.setValue(int(val))
+            s.setSuffix(suffix)
+            s.setFixedWidth(width)
+            s.valueChanged.connect(fn)
+            bar.addWidget(s)
+            if slider:
+                sl = QSlider(Qt.Horizontal)
+                sl.setRange(lo, min(hi, 500))
+                sl.setValue(int(val))
+                sl.setFixedWidth(110)
+                sl.valueChanged.connect(s.setValue)
+                s.valueChanged.connect(lambda v: (sl.blockSignals(True), sl.setValue(v), sl.blockSignals(False)))
+                bar.addWidget(sl)
+            return s
+
+        def check(label, val, fn):
+            c = QCheckBox(label)
+            c.setChecked(val)
+            c.toggled.connect(fn)
+            bar.addWidget(c)
+
+        def hint(text):
+            l = QLabel(text)
+            l.setObjectName("mutedLabel")
+            bar.addWidget(l)
+
+        def sel_modes():
+            bar.addWidget(QLabel("Mode"))
+            grp = QActionGroup(bar)
+            for key, label in (("new", "New"), ("add", "Add"), ("subtract", "Subtract"), ("intersect", "Intersect")):
+                a = QAction(label, bar, checkable=True)
+                a.setChecked(o.sel_mode == key)
+                a.setToolTip({"new": "New selection", "add": "Add to selection (or hold Shift)",
+                              "subtract": "Subtract from selection (or hold Alt)",
+                              "intersect": "Intersect with selection (or hold Shift+Alt)"}[key])
+                a.triggered.connect(lambda c=False, k=key: o.set(sel_mode=k))
+                grp.addAction(a)
+                bar.addAction(a)
+
+        if tool in PAINT_TOOLS:
+            spin("Size", 1, 2000, o.size, " px", lambda v: o.set(size=v), slider=True)
+            if tool != "pencil":
+                spin("Hardness", 0, 100, o.hardness * 100, "%", lambda v: o.set(hardness=v / 100))
+            spin("Opacity", 1, 100, o.opacity * 100, "%", lambda v: o.set(opacity=v / 100))
+            bar.addSeparator()
+            hint({"clone": "Alt+click to set the source.  [ ] change size.",
+                  "eraser": "Erases to transparency.  [ ] change size."}.get(
+                tool, "[ ] change size, Shift+[ ] hardness, Alt+click picks a colour, Shift+click draws a line."))
+        elif tool in ("rect_select", "ellipse_select", "lasso"):
+            sel_modes()
+            bar.addSeparator()
+            hint("Ctrl+D deselects, Ctrl+Shift+I inverts.")
+        elif tool == "wand":
+            sel_modes()
+            bar.addSeparator()
+            spin("Tolerance", 0, 255, o.tolerance, "", lambda v: o.set(tolerance=v))
+            check("Contiguous", o.contiguous, lambda v: o.set(contiguous=v))
+            check("Sample all layers", o.sample_merged, lambda v: o.set(sample_merged=v))
+        elif tool == "fill":
+            spin("Tolerance", 0, 255, o.tolerance, "", lambda v: o.set(tolerance=v))
+            spin("Opacity", 1, 100, o.opacity * 100, "%", lambda v: o.set(opacity=v / 100))
+            check("Contiguous", o.contiguous, lambda v: o.set(contiguous=v))
+            check("Sample all layers", o.sample_merged, lambda v: o.set(sample_merged=v))
+        elif tool == "gradient":
+            bar.addWidget(QLabel("Type"))
+            c = QComboBox()
+            for key, label in (("linear", "Linear"), ("radial", "Radial"), ("reflected", "Reflected"),
+                               ("conical", "Angle")):
+                c.addItem(label, key)
+            c.setCurrentIndex(max(0, c.findData(o.gradient)))
+            c.currentIndexChanged.connect(lambda i, c=c: o.set(gradient=c.currentData()))
+            bar.addWidget(c)
+            spin("Opacity", 1, 100, o.opacity * 100, "%", lambda v: o.set(opacity=v / 100))
+            check("Foreground to transparent", o.gradient_transparent, lambda v: o.set(gradient_transparent=v))
+        elif tool in SHAPE_TOOLS:
+            if tool in ("rect", "ellipse"):
+                c = QComboBox()
+                for key, label in (("stroke", "Outline"), ("fill", "Fill"), ("both", "Fill + outline (bg colour)")):
+                    c.addItem(label, key)
+                c.setCurrentIndex(max(0, c.findData(o.shape_mode)))
+                c.currentIndexChanged.connect(lambda i, c=c: o.set(shape_mode=c.currentData()))
+                bar.addWidget(c)
+            spin("Width", 1, 500, o.line_width, " px", lambda v: o.set(line_width=v))
+            spin("Opacity", 1, 100, o.opacity * 100, "%", lambda v: o.set(opacity=v / 100))
+            check("Anti-alias", o.antialias, lambda v: o.set(antialias=v))
+        elif tool == "crop":
+            apply_b = QPushButton("Crop")
+            apply_b.clicked.connect(lambda: self.view and self.view.apply_crop())
+            cancel_b = QPushButton("Cancel")
+            cancel_b.clicked.connect(lambda: self.view and self.view.cancel_crop())
+            bar.addWidget(apply_b)
+            bar.addWidget(cancel_b)
+            self._crop_buttons = (apply_b, cancel_b)
+            on = bool(self.view and self.view.crop_rect is not None)
+            apply_b.setEnabled(on)
+            cancel_b.setEnabled(on)
+            bar.addSeparator()
+            hint("Drag a box (Shift for a square), then press Enter or double-click.")
+        elif tool == "move":
+            hint("Drag to move the current layer, or the selected pixels. Arrow keys nudge (Shift: 10 px).")
+        elif tool == "eyedropper":
+            hint("Click: foreground colour.  Alt+click: background colour.  Samples all visible layers.")
+        elif tool == "text":
+            hint("Click where the text should start.")
+        elif tool in ("hand", "zoom"):
+            for text, fn in (("100%", self.act_actual.trigger), ("Fit", self.act_fit.trigger)):
+                b = QPushButton(text)
+                b.clicked.connect(fn)
+                bar.addWidget(b)
+            bar.addSeparator()
+            hint("Hold Space for the hand anywhere; Ctrl+wheel zooms.")
+
+    def _crop_state(self, on):
+        if self.tool == "crop" and hasattr(self, "_crop_buttons"):
+            for b in self._crop_buttons:
+                try:
+                    b.setEnabled(on)
+                except RuntimeError:
+                    pass
+
+    def _load_tool_settings(self):
+        s = self.settings
+        o = self.opts
+        for key, typ in (("size", int), ("hardness", float), ("opacity", float), ("tolerance", int),
+                         ("contiguous", bool), ("sample_merged", bool), ("line_width", int), ("shape_mode", str),
+                         ("gradient", str), ("gradient_transparent", bool), ("antialias", bool)):
+            v = s.value("tools/" + key)
+            if v is not None:
+                try:
+                    setattr(o, key, (v in (True, "true", "1")) if typ is bool else typ(v))
+                except (TypeError, ValueError):
+                    pass
+        for key in ("primary", "secondary"):
+            v = s.value("tools/" + key)
+            if v and QColor(v).isValid():
+                setattr(o, key, QColor(v))
+
+    def _save_tool_settings(self):
+        o = self.opts
+        for key in ("size", "hardness", "opacity", "tolerance", "contiguous", "sample_merged", "line_width",
+                    "shape_mode", "gradient", "gradient_transparent", "antialias"):
+            self.settings.setValue("tools/" + key, getattr(o, key))
+        self.settings.setValue("tools/primary", o.primary.name())
+        self.settings.setValue("tools/secondary", o.secondary.name())
+
+    # ------------------------------------------------------------ documents
+    def add_document(self, doc, fit=True):
+        v = CanvasView(doc, self.opts)
+        v.pixel_grid = self.act_grid.isChecked()
+        v.set_tool(self.tool)
+        v.zoom_changed.connect(lambda z, v=v: v is self.view and self._update_zoom_label())
+        v.cursor_info.connect(lambda s, v=v: v is self.view and self.st_cursor.setText(s))
+        v.tool_hint.connect(self.hint)
+        v.crop_state.connect(self._crop_state)
+        v.text_requested.connect(self.add_text)
+        doc.dirty_changed.connect(lambda d, v=v: self._update_tab_title(v))
+        doc.history_changed.connect(self._update_actions)
+        doc.selection_changed.connect(self._update_actions)
+        doc.layers_changed.connect(self._update_actions)
+        doc.size_changed.connect(self._update_status)
+        i = self.tabs.addTab(v, doc.title())
+        self.tabs.setCurrentIndex(i)
+        self._update_tab_title(v)
+        self.stack.setCurrentWidget(self.tabs)
+        if fit:
+            QTimer.singleShot(0, lambda: v.fit(cap=1.0))
+        return v
+
+    def _update_tab_title(self, v):
+        i = self.tabs.indexOf(v)
+        if i < 0:
+            return
+        t = v.doc.title() + (" •" if v.doc.dirty else "")
+        self.tabs.setTabText(i, t)
+        self.tabs.setTabToolTip(i, v.doc.path or "Not saved yet")
+        if v is self.view:
+            self._update_window_title()
+
+    def _update_window_title(self):
+        d = self.doc
+        self.setWindowTitle(f"{d.title()}{' •' if d.dirty else ''} — {APP_NAME}" if d else APP_NAME)
+
+    def _doc_switched(self):
+        d = self.doc
+        self.layers.set_document(d)
+        self.history.set_document(d)
+        if d is None:
+            self.stack.setCurrentWidget(self.welcome)
+            self._refresh_recent()
+        self._update_actions()
+        self._update_status()
+        self._update_zoom_label()
+        self._update_window_title()
+        if self.view:
+            self.view.setFocus()
+        if self.tool == "crop":
+            self._build_options()
+
+    def _update_status(self):
+        d = self.doc
+        self.st_size.setText(f"{d.width} × {d.height} px" if d else "")
+        if d is None:
+            self.st_cursor.setText("")
+
+    def _update_zoom_label(self):
+        v = self.view
+        self.zoom_label.setText(f"{v.zoom * 100:.0f}%" if v and v.zoom >= 0.1 else f"{v.zoom * 100:.1f}%" if v else "")
+
+    def _update_actions(self):
+        d = self.doc
+        has = d is not None
+        for a in self.actions():
+            if a in (self.act_new, self.act_new_clip, self.act_open, self.act_quit, self.act_menu, self.act_shortcuts,
+                     self.act_about, self.act_theme_toggle, self.act_fullscreen, self.act_grid) \
+                    or a in self.tool_actions.values() or a.text().startswith(("Tool ", "Cycle tool", "Swap", "Default",
+                                                                              "Smaller", "Bigger", "Softer", "Harder",
+                                                                              "Opacity")):
+                continue
+            a.setEnabled(has)
+        if has:
+            self.act_undo.setEnabled(d.can_undo())
+            self.act_redo.setEnabled(d.can_redo())
+            sel = d.has_selection()
+            for a in (self.act_deselect, self.act_crop_sel, self.act_sel_inv, self.act_layer_from_sel,
+                      self.act_stroke, self.act_sel_grow, self.act_sel_shrink, self.act_sel_feather):
+                a.setEnabled(sel)
+            self.act_sel_inv.setEnabled(True)
+            self.act_merge_down.setEnabled(d.active > 0)
+            self.act_delete_layer.setEnabled(len(d.layers) > 1)
+            self.act_lock_layer.setText("Unlock Transparent Pixels" if d.layer.locked else "Lock Transparent Pixels")
+        for a in self.theme_actions.values():
+            a.setEnabled(True)
+
+    def hint(self, text):
+        self.st_hint.setText(text)
+        self.hint_timer.start()
+
+    def _undo(self):
+        v = self.view
+        if v and v.drag is not None:
+            return
+        if v and v.crop_rect is not None:
+            v.cancel_crop()
+            return
+        self.doc.undo()
+
+    def _redo(self):
+        v = self.view
+        if v and v.drag is not None:
+            return
+        self.doc.redo()
+
+    # ------------------------------------------------------------ files
+    def new_image(self):
+        clip = QGuiApplication.clipboard().image()
+        clip_size = (clip.width(), clip.height()) if not clip.isNull() else None
+        w = self.settings.value("new_w", 1920, type=int)
+        h = self.settings.value("new_h", 1080, type=int)
+        d = dlg.NewImageDialog(self, w, h, clip_size)
+        if d.exec() != dlg.QDialog.Accepted:
+            return
+        w, h, bg = d.values()
+        self.settings.setValue("new_w", w)
+        self.settings.setValue("new_h", h)
+        if bg == "secondary":
+            bg = self.opts.secondary.name()
+        doc = Document(w, h, bg)
+        doc.base_label = "New"
+        self.add_document(doc)
+
+    def new_from_clipboard(self):
+        img = QGuiApplication.clipboard().image()
+        if img.isNull():
+            self.hint("There's no image on the clipboard.")
+            return
+        doc = fileio.from_image(img)
+        doc.base_label = "Paste"
+        self.add_document(doc)
+
+    def open_dialog(self):
+        start = self.settings.value("last_dir", os.path.expanduser("~/Pictures"))
+        paths, _ = QFileDialog.getOpenFileNames(self, "Open", start, fileio.open_filter())
+        if paths:
+            self.open_paths(paths)
+
+    def open_paths(self, paths):
+        for p in paths:
+            p = os.path.abspath(p)
+            for i in range(self.tabs.count()):
+                v = self.tabs.widget(i)
+                if v.doc.path and os.path.normcase(v.doc.path) == os.path.normcase(p):
+                    self.tabs.setCurrentIndex(i)
+                    break
+            else:
+                try:
+                    QApplication.setOverrideCursor(Qt.WaitCursor)
+                    try:
+                        doc = fileio.load(p)
+                    finally:
+                        QApplication.restoreOverrideCursor()
+                except Exception as e:
+                    QMessageBox.warning(self, APP_NAME, f"Couldn't open {os.path.basename(p)}.\n\n{e}")
+                    self._forget_recent(p)
+                    continue
+                self.add_document(doc)
+                self._add_recent(p)
+                self.settings.setValue("last_dir", os.path.dirname(p))
+
+    @_need_doc
+    def open_as_layers(self):
+        start = self.settings.value("last_dir", os.path.expanduser("~/Pictures"))
+        paths, _ = QFileDialog.getOpenFileNames(self, "Open as Layers", start, fileio.open_filter())
+        for p in paths:
+            try:
+                if fileio.is_native(p):
+                    img = fileio.load_ora(p).flattened()
+                else:
+                    img = fileio.read_image(p)
+            except Exception as e:
+                QMessageBox.warning(self, APP_NAME, f"Couldn't open {os.path.basename(p)}.\n\n{e}")
+                continue
+            self._place_as_layer(img, os.path.splitext(os.path.basename(p))[0], "Place Image")
+
+    def _place_as_layer(self, img, name, label):
+        d = self.doc
+        layer = new_image(d.width, d.height)
+        p = QPainter(layer)
+        if d.has_selection():
+            at = d.selection_bounds().center() - QPoint(img.width() // 2, img.height() // 2)
+        else:
+            at = QPoint((d.width - img.width()) // 2, (d.height - img.height()) // 2)
+        p.drawImage(at, img)
+        p.end()
+        d.add_layer(name, layer, label=label)
+
+    def _save_to(self, doc, path):
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            if fileio.is_native(path):
+                fileio.save_ora(doc, path)
+            else:
+                fileio.save_flat(doc, path)
+        finally:
+            QApplication.restoreOverrideCursor()
+
+    def save(self, doc=None):
+        doc = doc or self.doc
+        if doc is None:
+            return False
+        path = doc.path
+        if not path:
+            return self.save_as(doc)
+        if not fileio.is_native(path) and len(doc.layers) > 1:
+            box = QMessageBox(self)
+            box.setWindowTitle(APP_NAME)
+            box.setIcon(QMessageBox.Question)
+            ext = os.path.splitext(path)[1].upper().lstrip(".")
+            box.setText(f"{os.path.basename(path)} is a {ext} file, which can't hold layers.")
+            box.setInformativeText("Save a layered copy (.ora) instead, or flatten the layers into the "
+                                   f"{ext} file?")
+            keep = box.addButton("Save Layered Copy…", QMessageBox.AcceptRole)
+            flat = box.addButton(f"Flatten into {ext}", QMessageBox.DestructiveRole)
+            box.addButton(QMessageBox.Cancel)
+            box.setDefaultButton(keep)
+            box.exec()
+            if box.clickedButton() is keep:
+                return self.save_as(doc, native=True)
+            if box.clickedButton() is not flat:
+                return False
+        try:
+            self._save_to(doc, path)
+        except Exception as e:
+            QMessageBox.warning(self, APP_NAME, f"Couldn't save {os.path.basename(path)}.\n\n{e}")
+            return False
+        doc.mark_saved()
+        self.hint(f"Saved {os.path.basename(path)}")
+        return True
+
+    def save_as(self, doc=None, native=False):
+        doc = doc or self.doc
+        if doc is None:
+            return False
+        base = os.path.splitext(doc.path)[0] if doc.path else os.path.join(
+            self.settings.value("last_dir", os.path.expanduser("~/Pictures")), "Untitled")
+        multi = len(doc.layers) > 1
+        default = ".ora" if (native or multi or not doc.path) else os.path.splitext(doc.path)[1]
+        filters = fileio.SAVE_FILTER + ";;" + fileio.EXPORT_FILTER
+        sel = fileio.SAVE_FILTER if default == ".ora" else next(
+            (f for f in filters.split(";;") if "*" + default.lower() in f), fileio.SAVE_FILTER)
+        path, chosen = QFileDialog.getSaveFileName(self, "Save As", base + default, filters, sel)
+        if not path:
+            return False
+        if not os.path.splitext(path)[1]:
+            path += ".ora" if "ora" in chosen else "." + chosen.split("*.")[1].split(" ")[0].rstrip(")")
+        try:
+            self._save_to(doc, path)
+        except Exception as e:
+            QMessageBox.warning(self, APP_NAME, f"Couldn't save {os.path.basename(path)}.\n\n{e}")
+            return False
+        doc.path = path
+        doc.mark_saved()
+        self._update_tab_title(self.tabs.widget(self._tab_of(doc)))
+        self._add_recent(path)
+        self.settings.setValue("last_dir", os.path.dirname(path))
+        note = " (layers flattened)" if multi and not fileio.is_native(path) else ""
+        self.hint(f"Saved {os.path.basename(path)}{note}")
+        return True
+
+    @_need_doc
+    def export(self):
+        doc = self.doc
+        last = doc.export_path or (os.path.splitext(doc.path)[0] + ".png" if doc.path else os.path.join(
+            self.settings.value("last_dir", os.path.expanduser("~/Pictures")), "Untitled.png"))
+        ext = os.path.splitext(last)[1].lower()
+        sel = next((f for f in fileio.EXPORT_FILTER.split(";;") if "*" + ext in f), "PNG (*.png)")
+        path, chosen = QFileDialog.getSaveFileName(self, "Export As", last, fileio.EXPORT_FILTER, sel)
+        if not path:
+            return
+        if not os.path.splitext(path)[1]:
+            path += "." + chosen.split("*.")[1].split(" ")[0].rstrip(")")
+        fmt = fileio.FLAT_SAVE.get(os.path.splitext(path)[1].lower(), "PNG")
+        quality = 92
+        if fmt in fileio.LOSSY:
+            quality, ok = QInputDialog.getInt(self, "Export Quality", f"{fmt} quality (1–100):",
+                                              self.settings.value("jpeg_quality", 92, type=int), 1, 100)
+            if not ok:
+                return
+            self.settings.setValue("jpeg_quality", quality)
+        try:
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                fileio.save_flat(doc, path, quality)
+            finally:
+                QApplication.restoreOverrideCursor()
+        except Exception as e:
+            QMessageBox.warning(self, APP_NAME, f"Couldn't export.\n\n{e}")
+            return
+        doc.export_path = path
+        self.hint(f"Exported {os.path.basename(path)}")
+
+    def _tab_of(self, doc):
+        for i in range(self.tabs.count()):
+            if self.tabs.widget(i).doc is doc:
+                return i
+        return -1
+
+    def _confirm_close(self, v):
+        if not v.doc.dirty:
+            return True
+        self.tabs.setCurrentWidget(v)
+        r = QMessageBox.question(self, APP_NAME, f"Save changes to {v.doc.title()} before closing?",
+                                 QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel, QMessageBox.Save)
+        if r == QMessageBox.Save:
+            return self.save(v.doc)
+        return r == QMessageBox.Discard
+
+    def close_tab(self, index=None):
+        i = self.tabs.currentIndex() if index is None else index
+        if i < 0:
+            return True
+        v = self.tabs.widget(i)
+        if not self._confirm_close(v):
+            return False
+        self.tabs.removeTab(i)
+        v.deleteLater()
+        if self.tabs.count() == 0:
+            self._doc_switched()
+        return True
+
+    def close_all(self):
+        while self.tabs.count():
+            if not self.close_tab(self.tabs.count() - 1):
+                return False
+        return True
+
+    def closeEvent(self, e):
+        if not self.close_all():
+            e.ignore()
+            return
+        self.settings.setValue("geometry", self.saveGeometry())
+        e.accept()
+
+    # recent files
+    def _recent(self):
+        r = self.settings.value("recent", []) or []
+        return [r] if isinstance(r, str) else list(r)
+
+    def _add_recent(self, p):
+        r = [x for x in self._recent() if os.path.normcase(x) != os.path.normcase(p)]
+        self.settings.setValue("recent", ([p] + r)[:12])
+        self._refresh_recent()
+
+    def _forget_recent(self, p):
+        self.settings.setValue("recent", [x for x in self._recent() if x != p])
+        self._refresh_recent()
+
+    def _refresh_recent(self):
+        if hasattr(self, "welcome"):
+            self.welcome.refresh([p for p in self._recent() if os.path.exists(p)])
+
+    def _fill_recent_menu(self):
+        m = self.recent_menu
+        m.clear()
+        r = self._recent()
+        for p in r:
+            a = m.addAction(os.path.basename(p))
+            a.setToolTip(p)
+            a.triggered.connect(lambda c=False, p=p: self.open_paths([p]))
+        if not r:
+            a = m.addAction("(none)")
+            a.setEnabled(False)
+        else:
+            m.addSeparator()
+            m.addAction("Clear List", lambda: (self.settings.setValue("recent", []), self._refresh_recent()))
+
+    # drag & drop
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls() or e.mimeData().hasImage():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        md = e.mimeData()
+        paths = [u.toLocalFile() for u in md.urls() if u.isLocalFile()]
+        if paths:
+            self.open_paths(paths)
+        elif md.hasImage():
+            img = QImage(md.imageData())
+            if self.doc:
+                self._place_as_layer(img, "Dropped image", "Place Image")
+            else:
+                self.add_document(fileio.from_image(img))
+
+    # ------------------------------------------------------------ edit
+    def _selected_pixels(self, merged=False):
+        d = self.doc
+        src = d.composite() if merged else d.layer.image
+        r = d.selection_bounds()
+        if r.isEmpty():
+            return None
+        out = new_image(r.width(), r.height())
+        p = QPainter(out)
+        p.translate(-r.x(), -r.y())
+        if d.selection is not None:
+            p.setClipPath(d.selection)
+        p.drawImage(0, 0, src)
+        p.end()
+        return out
+
+    @_need_doc
+    def copy(self, merged=False):
+        img = self._selected_pixels(merged)
+        if img is not None:
+            QGuiApplication.clipboard().setImage(img)
+            self.hint("Copied" + (" (all visible layers)" if merged else ""))
+
+    @_need_doc
+    def cut(self):
+        self.copy()
+        self.clear(label="Cut")
+
+    def paste(self):
+        img = QGuiApplication.clipboard().image()
+        if img.isNull():
+            self.hint("There's no image on the clipboard.")
+            return
+        if self.doc is None:
+            self.new_from_clipboard()
+            return
+        self._place_as_layer(img.convertToFormat(ops.LAYER_FORMAT), "Pasted", "Paste")
+
+    @_need_doc
+    def clear(self, label="Clear"):
+        d = self.doc
+        d.checkpoint(label)
+        img = QImage(d.layer.image)
+        p = QPainter(img)
+        p.setCompositionMode(QPainter.CompositionMode_Clear)
+        if d.selection is not None:
+            p.setClipPath(d.selection)
+        p.fillRect(d.rect, Qt.transparent)
+        p.end()
+        d.set_layer_image(img)
+
+    @_need_doc
+    def fill_selection(self, background):
+        d = self.doc
+        color = self.opts.secondary if background else self.opts.primary
+        d.checkpoint("Fill")
+        img = QImage(d.layer.image)
+        p = QPainter(img)
+        if d.selection is not None:
+            p.setClipPath(d.selection)
+        if d.layer.locked:
+            p.setCompositionMode(QPainter.CompositionMode_SourceAtop)
+        p.fillRect(d.rect, color)
+        p.end()
+        d.set_layer_image(img)
+
+    @_need_doc
+    def stroke_selection(self):
+        d = self.doc
+        if d.selection is None:
+            return
+        w, ok = QInputDialog.getInt(self, "Stroke Selection", "Width (px) — uses the foreground colour:",
+                                    self.opts.line_width, 1, 500)
+        if not ok:
+            return
+        d.checkpoint("Stroke")
+        img = QImage(d.layer.image)
+        p = QPainter(img)
+        p.setRenderHint(QPainter.Antialiasing)
+        from PySide6.QtGui import QPen
+        p.strokePath(d.selection, QPen(self.opts.primary, w))
+        p.end()
+        d.set_layer_image(img)
+
+    @_need_doc
+    def layer_via_cut(self):
+        d = self.doc
+        if d.selection is None:
+            return
+        piece = new_image(d.width, d.height)
+        p = QPainter(piece)
+        p.setClipPath(d.selection)
+        p.drawImage(0, 0, d.layer.image)
+        p.end()
+        d.checkpoint("Layer via Cut")
+        img = QImage(d.layer.image)
+        p = QPainter(img)
+        p.setCompositionMode(QPainter.CompositionMode_Clear)
+        p.setClipPath(d.selection)
+        p.fillRect(d.rect, Qt.transparent)
+        p.end()
+        d.layer.image = img
+        from .document import Layer
+        d.layers.insert(d.active + 1, Layer(d._unique_name("Layer"), piece))
+        d.active += 1
+        d.layers_changed.emit()
+        d.changed.emit(QRect())
+
+    # ------------------------------------------------------------ image
+    @_need_doc
+    def image_size(self):
+        d = self.doc
+        dd = dlg.ImageSizeDialog(self, d.width, d.height)
+        if dd.exec() == dlg.QDialog.Accepted:
+            w, h, smooth = dd.values()
+            if (w, h) != (d.width, d.height):
+                d.resize_image(w, h, smooth)
+
+    @_need_doc
+    def canvas_size(self):
+        d = self.doc
+        dd = dlg.CanvasSizeDialog(self, d.width, d.height)
+        if dd.exec() == dlg.QDialog.Accepted:
+            w, h, ax, ay, fill = dd.values()
+            if fill == "secondary":
+                fill = self.opts.secondary.name()
+            if (w, h) != (d.width, d.height):
+                d.resize_canvas(w, h, ax, ay, fill)
+
+    @_need_doc
+    def crop_to_selection(self):
+        d = self.doc
+        if d.selection is not None:
+            d.crop(d.selection_bounds(), "Crop to Selection")
+
+    @_need_doc
+    def trim(self):
+        d = self.doc
+        r = d.trim_bounds()
+        if r is None:
+            self.hint("The image is completely transparent.")
+        elif r != d.rect:
+            d.crop(r, "Trim")
+        else:
+            self.hint("Nothing to trim.")
+
+    # ------------------------------------------------------------ adjustments & filters
+    def _filter_target(self):
+        d = self.doc
+        if not d.layer.visible:
+            self.hint("The current layer is hidden.")
+            return None
+        return ops.to_array(d.layer.image), d.selection_mask()
+
+    @_need_doc
+    def adjust(self, key):
+        title, fn, params, checks = ADJUSTMENTS[key]
+        tgt = self._filter_target()
+        if tgt is None:
+            return
+        arr, mask = tgt
+        v = self.view
+        dd = dlg.AdjustDialog(self, title, params, checks)
+        result = {}
+
+        def preview(values):
+            if not values:
+                v._cancel_preview()
+                return
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                out = ops.apply_masked(arr, fn(arr, **values), mask)
+            finally:
+                QApplication.restoreOverrideCursor()
+            result["img"] = ops.to_qimage(out)
+            result["values"] = values
+            v._set_preview(result["img"])
+
+        dd.preview.connect(preview)
+        ok = dd.exec() == dlg.QDialog.Accepted
+        if ok:
+            vals = dd.values()
+            if result.get("values") != vals:
+                preview(vals)
+            v._commit(title, result.get("img"))
+        else:
+            v._cancel_preview()
+
+    @_need_doc
+    def instant(self, key):
+        title, fn = INSTANT[key]
+        tgt = self._filter_target()
+        if tgt is None:
+            return
+        arr, mask = tgt
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            out = ops.apply_masked(arr, fn(arr), mask)
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.view._commit(title, ops.to_qimage(out))
+
+    # ------------------------------------------------------------ selection
+    @_need_doc
+    def select_opaque(self):
+        d = self.doc
+        a = ops.to_array(d.layer.image)[..., 3] > 0
+        if not a.any():
+            self.hint("The layer is empty.")
+            return
+        d.set_selection(mask_to_path(a), "Select Layer Pixels")
+
+    @_need_doc
+    def modify_selection(self, grow):
+        d = self.doc
+        if d.selection is None:
+            return
+        n, ok = QInputDialog.getInt(self, "Grow Selection" if grow else "Shrink Selection", "By (px):", 4, 1, 500)
+        if not ok:
+            return
+        from PySide6.QtGui import QPainterPathStroker
+        st = QPainterPathStroker()
+        st.setWidth(2 * n)
+        st.setJoinStyle(Qt.RoundJoin)
+        ring = st.createStroke(d.selection)
+        new = d.selection.united(ring) if grow else d.selection.subtracted(ring)
+        d.set_selection(new.simplified(), "Grow" if grow else "Shrink")
+
+    @_need_doc
+    def feather_selection(self):
+        d = self.doc
+        if d.selection is None:
+            return
+        r, ok = QInputDialog.getInt(self, "Feather Selection",
+                                    "Radius (px) — softens the edge for the next edit, then becomes a sharp "
+                                    "selection again:", 8, 1, 250)
+        if not ok:
+            return
+        # apply a feathered mask to the active layer contents as a one-off "soft delete outside" isn't
+        # what users expect; instead store a soft mask that filters / fills use.
+        import numpy as np
+        m = d.selection_mask().astype(np.float32)[..., None]
+        soft = ops.gaussian_blur_f(m, r)[..., 0]
+        d.checkpoint("Feather")
+        d._mask_cache = np.clip(soft + 0.5, 0, 255).astype(np.uint8)
+        d.selection_changed.emit()
+        self.hint(f"Feathered by {r} px: adjustments and filters now fade out at the edge.")
+
+    # ------------------------------------------------------------ layers
+    @_need_doc
+    def transform(self):
+        d = self.doc
+        v = self.view
+        b = QRectF(d.selection_bounds())
+        c = b.center()
+        dd = dlg.TransformDialog(self, d.has_selection())
+        base = d.layer.image
+
+        def matrix(vals):
+            return QTransform().translate(c.x() + vals["dx"], c.y() + vals["dy"]).rotate(vals["angle"]) \
+                .scale(vals["sx"], vals["sy"]).translate(-c.x(), -c.y())
+
+        def preview(vals):
+            out = new_image(d.width, d.height)
+            p = QPainter(out)
+            if d.selection is not None:
+                p.drawImage(0, 0, base)
+                p.setClipPath(d.selection)
+                p.setCompositionMode(QPainter.CompositionMode_Clear)
+                p.fillRect(d.rect, Qt.transparent)
+                p.setClipping(False)
+                p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+                piece = new_image(d.width, d.height)
+                q = QPainter(piece)
+                q.setClipPath(d.selection)
+                q.drawImage(0, 0, base)
+                q.end()
+            else:
+                piece = base
+            p.setRenderHint(QPainter.SmoothPixmapTransform, vals["smooth"])
+            p.setTransform(matrix(vals))
+            p.drawImage(0, 0, piece)
+            p.end()
+            v._set_preview(out)
+
+        dd.preview.connect(preview)
+        if dd.exec() == dlg.QDialog.Accepted:
+            vals = dd.values()
+            v._cancel_preview()
+            if matrix(vals) != QTransform():
+                d.transform_layer(matrix(vals), "Transform", vals["smooth"])
+        else:
+            v._cancel_preview()
+
+    def add_text(self, pt):
+        v = self.view
+        if v is None:
+            return
+        d = v.doc
+        dd = dlg.TextDialog(self, self.opts.primary, self.settings.value("text_font"),
+                            self.settings.value("text_size", 48, type=int))
+
+        def preview():
+            img = dd.render()
+            v.text_preview = (img, pt) if img is not None else None
+            v.viewport().update()
+
+        dd.preview.connect(preview)
+        ok = dd.exec() == dlg.QDialog.Accepted
+        v.text_preview = None
+        v.viewport().update()
+        if not ok:
+            return
+        self.settings.setValue("text_font", dd.font.currentFont().family())
+        self.settings.setValue("text_size", dd.size.value())
+        img = dd.render()
+        if img is None:
+            return
+        layer = new_image(d.width, d.height)
+        p = QPainter(layer)
+        p.drawImage(pt, img)
+        p.end()
+        d.add_layer(f"Text: {dd.summary()}", layer, label="Text")
+
+    # ------------------------------------------------------------ view
+    def toggle_grid(self):
+        on = self.act_grid.isChecked()
+        self.settings.setValue("pixel_grid", on)
+        for i in range(self.tabs.count()):
+            self.tabs.widget(i).pixel_grid = on
+            self.tabs.widget(i).viewport().update()
+
+    def toggle_fullscreen(self):
+        self.showNormal() if self.isFullScreen() else self.showFullScreen()
+
+    def show_shortcuts(self):
+        rows = [
+            ("Tools", "V move · M marquee · L lasso · W magic wand · C crop · I eyedropper · B brush/pencil · "
+                      "S clone · E eraser · G bucket/gradient · T text · U shapes · H hand · Z zoom "
+                      "(Shift+letter cycles a group)"),
+            ("Brush", "[ / ] size · Shift+[ / ] hardness · 1–0 opacity · Alt+click picks a colour · "
+                      "Shift+click draws a straight line"),
+            ("Colours", "X swap · D default black/white · Alt+Backspace fill with foreground · "
+                        "Ctrl+Backspace fill with background"),
+            ("Selection", "Ctrl+A all · Ctrl+D deselect · Ctrl+Shift+I inverse · Shift adds · Alt subtracts · "
+                          "Delete clears"),
+            ("Layers", "Ctrl+Shift+N new · Ctrl+J duplicate · Ctrl+Shift+J layer via cut · Ctrl+E merge down · "
+                       "Ctrl+Shift+E merge visible · Ctrl+[ / ] move · Ctrl+T transform · F2 rename"),
+            ("Adjust", "Ctrl+L levels · Ctrl+U hue/saturation · Ctrl+B colour balance · Ctrl+I invert · "
+                       "Ctrl+Shift+U desaturate · Ctrl+Shift+L auto levels"),
+            ("View", "Ctrl+wheel or Ctrl +/- zoom · Ctrl+0 fit · Ctrl+1 100% · hold Space to pan · F11 full screen"),
+            ("File", "Ctrl+N new · Ctrl+O open · Ctrl+S save · Ctrl+Shift+S save as · Ctrl+Alt+S export · "
+                     "Ctrl+V paste as layer · Ctrl+Alt+N new from clipboard"),
+        ]
+        html = "<table cellspacing=6>" + "".join(
+            f"<tr><td valign=top><b>{a}</b></td><td>{b}</td></tr>" for a, b in rows) + "</table>"
+        box = QMessageBox(self)
+        box.setWindowTitle("Keyboard Shortcuts")
+        box.setTextFormat(Qt.RichText)
+        box.setText(html)
+        box.exec()
+
+    def about(self):
+        QMessageBox.about(self, f"About {APP_NAME}",
+                          f"<h3>{APP_NAME} {APP_VERSION}</h3><p>A lightweight image editor for Windows: layers, "
+                          "blend modes, selections, brushes, adjustments and filters.</p>"
+                          "<p>Saves layered work as OpenRaster (.ora), which GIMP and Krita also open.</p>"
+                          "<p>Free and open source (AGPL-3.0). Built with Qt for Python and NumPy.</p>")
+
+
+def main():
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Easel.Image.1")
+        except Exception:
+            pass
+    app = QApplication(sys.argv)
+    app.setApplicationName(APP_NAME)
+    app.setOrganizationName(APP_NAME)
+    app.setStyle("Fusion")
+    win = MainWindow()
+    win.show()
+    files = [a for a in sys.argv[1:] if os.path.exists(a)]
+    if files:
+        win.open_paths(files)
+    return app.exec()
