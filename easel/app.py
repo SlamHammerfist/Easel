@@ -270,7 +270,8 @@ class MainWindow(QMainWindow):
         self.act_copy = A("&Copy", self.copy, "Ctrl+C")
         self.act_copy_merged = A("Copy &Merged", lambda: self.copy(merged=True), "Ctrl+Shift+C")
         self.act_paste = A("&Paste as New Layer", self.paste, "Ctrl+V")
-        self.act_clear = A("C&lear", self.clear, "Delete")
+        self.act_clear = A("C&lear", self.clear)
+        self.act_delete_key = A("Delete", self.delete_key, "Delete")
         self.act_fill_fg = A("Fill with &Foreground Colour", lambda: self.fill_selection(False), "Alt+Backspace")
         self.act_fill_bg = A("Fill with &Background Colour", lambda: self.fill_selection(True), "Ctrl+Backspace")
         self.act_stroke = A("&Stroke Selection…", self.stroke_selection)
@@ -1392,6 +1393,20 @@ class MainWindow(QMainWindow):
         d.set_layer_image(img)
 
     @_need_doc
+    def delete_key(self):
+        """Delete: with a selection (or while editing a mask) clear those pixels, otherwise delete the
+        active layer. In the Layers panel it always deletes the layer. The last layer can't be deleted,
+        so it is cleared instead."""
+        d = self.doc
+        f = QApplication.focusWidget()
+        in_layers = f is not None and (f is self.layers or self.layers.isAncestorOf(f))
+        if in_layers:
+            if not d.delete_layer():
+                self.clear()
+        elif d.selection is not None or d.editing_mask or not d.delete_layer():
+            self.clear()
+
+    @_need_doc
     def fill_selection(self, background):
         d = self.doc
         color = self.opts.secondary if background else self.opts.primary
@@ -1822,9 +1837,9 @@ class MainWindow(QMainWindow):
             ("Colours", "X swap · D default black/white · Alt+Backspace fill with foreground · "
                         "Ctrl+Backspace fill with background"),
             ("Selection", "Ctrl+A all · Ctrl+D deselect · Ctrl+Shift+I inverse · Shift adds · Alt subtracts · "
-                          "Delete clears"),
+                          "Delete clears the selection"),
             ("Layers", "Ctrl+Shift+N new · Ctrl+J duplicate · Ctrl+Shift+J layer via cut · Ctrl+E merge down · "
-                       "Ctrl+Shift+E merge visible · Ctrl+[ / ] move · Ctrl+T free transform · F2 rename · "
+                       "Ctrl+Shift+E merge visible · Delete deletes the layer (with no selection) · Ctrl+[ / ] move · Ctrl+T free transform · F2 rename · "
                        "Ctrl+\\ edit mask / pixels · Shift+click mask thumbnail turns it off"),
             ("Adjust", "Ctrl+L levels · Ctrl+M curves · Ctrl+U hue/saturation · Ctrl+B colour balance · Ctrl+I invert · "
                        "Ctrl+Shift+U desaturate · Ctrl+Shift+L auto levels"),
