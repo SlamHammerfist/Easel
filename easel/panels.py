@@ -235,6 +235,17 @@ class LayerDelegate(QStyledItemDelegate):
                 p.setPen(QPen(QColor(t["thumb_frame"]), 1))
                 p.setBrush(Qt.NoBrush)
                 p.drawRect(tr)
+            if not is_mask and layer.text is not None:
+                badge = QRectF(tr.right() - 15, tr.bottom() - 15, 14, 14)
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(t["accent"]))
+                p.drawRoundedRect(badge, 3, 3)
+                bf = p.font()
+                bf.setPixelSize(10)
+                bf.setBold(True)
+                p.setFont(bf)
+                p.setPen(QColor(t["accent_text"]))
+                p.drawText(badge, Qt.AlignCenter, "T")
             if is_mask and not layer.mask_enabled:
                 p.setPen(QPen(QColor("#e5484d"), 2))
                 p.drawLine(tr.topLeft() + QPointF(3, 3), tr.bottomRight() - QPointF(3, 3))
@@ -250,6 +261,8 @@ class LayerDelegate(QStyledItemDelegate):
         p.drawText(name_r, Qt.AlignLeft | Qt.AlignVCenter,
                    p.fontMetrics().elidedText(layer.name, Qt.ElideRight, int(name_r.width())))
         details = []
+        if layer.text is not None:
+            details.append("text")
         if layer.blend != "normal":
             details.append(dict((k, l) for k, l, _, _ in BLEND_MODES)[layer.blend])
         if layer.opacity < 0.999:
@@ -274,6 +287,7 @@ class LayerList(QListWidget):
     reordered = Signal(int, int)   # from layer index, to layer index
     eye_clicked = Signal(int)
     thumb_clicked = Signal(int, bool, bool)   # layer index, mask thumbnail?, Shift held
+    text_thumb_double_clicked = Signal(int)
 
     def __init__(self):
         super().__init__()
@@ -301,6 +315,18 @@ class LayerList(QListWidget):
                                             bool(e.modifiers() & Qt.ShiftModifier))
                     return
         super().mousePressEvent(e)
+
+    def mouseDoubleClickEvent(self, e):
+        item = self.itemAt(e.position().toPoint())
+        doc = getattr(self.parent(), "doc", None)
+        if item is not None and doc is not None and e.button() == Qt.LeftButton:
+            li = item.data(Qt.UserRole)
+            if li < len(doc.layers) and doc.layers[li].text is not None:
+                img_r, _ = thumb_rects(self.visualItemRect(item), doc.layers[li].mask is not None)
+                if img_r.adjusted(-3, -3, 3, 3).contains(e.position()):
+                    self.text_thumb_double_clicked.emit(li)
+                    return
+        super().mouseDoubleClickEvent(e)
 
     def startDrag(self, actions):
         item = self.currentItem()
@@ -355,6 +381,7 @@ class LayersPanel(QWidget):
         self.list.itemDoubleClicked.connect(lambda it: self.rename())
         self.list.eye_clicked.connect(self._toggle_eye)
         self.list.thumb_clicked.connect(self._thumb_clicked)
+        self.list.text_thumb_double_clicked.connect(self._edit_text)
         self.list.reordered.connect(lambda a, b: self.doc and (self._settle(), self.doc.move_layer(a, b)))
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._context)
@@ -424,6 +451,12 @@ class LayersPanel(QWidget):
             doc.set_mask_enabled(not doc.layers[i].mask_enabled, i)
         else:
             doc.set_edit_mask(mask, i)
+
+    def _edit_text(self, i):
+        win = self.window()
+        if self.doc is not None and hasattr(win, "edit_text"):
+            self._settle()
+            win.edit_text(i)
 
     def _mask_button(self):
         win = self.window()
@@ -521,7 +554,7 @@ class LayersPanel(QWidget):
         m = QMenu(self)
         for name in ("act_new_layer", "act_dup_layer", "act_rename_layer", "act_delete_layer", None,
                      "act_merge_down", "act_merge_visible", "act_flatten", None, "act_layer_from_sel",
-                     "act_lock_layer", None, "act_mask_reveal", "act_mask_hide", "act_mask_edit",
+                     "act_lock_layer", None, "act_edit_text", "act_rasterize_text", None, "act_mask_reveal", "act_mask_hide", "act_mask_edit",
                      "act_mask_disable", "act_mask_apply", "act_mask_delete", "act_mask_select"):
             if name is None:
                 m.addSeparator()

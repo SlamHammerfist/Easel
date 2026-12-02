@@ -18,6 +18,7 @@ from . import dialogs as dlg
 from . import fileio
 from . import imageops as ops
 from . import theme
+from . import text as textlib
 from .log import log, log_dir
 from .canvas import PAINT_TOOLS, SHAPE_TOOLS, CanvasView, ToolOptions
 from .chrome import FloatPanel, ToolGroupButton, icon_file
@@ -297,6 +298,8 @@ class MainWindow(QMainWindow):
         self.act_layer_rot_cw = A("Rotate Layer 90° Clockwise", lambda: self.doc and self.doc.rotate_layer(90))
         self.act_layer_rot_ccw = A("Rotate Layer 90° Counter-clockwise", lambda: self.doc and self.doc.rotate_layer(-90))
         self.act_lock_layer = A("Lock &Transparent Pixels", lambda: self.doc and self.layers._toggle_lock(), "/")
+        self.act_edit_text = A("&Edit Text…", lambda: self.edit_text())
+        self.act_rasterize_text = A("Rasteri&ze Text", lambda: self.doc and self.doc.rasterize_text())
         # layer masks
         self.act_mask_reveal = A("&Reveal All", lambda: self.add_mask(True))
         self.act_mask_hide = A("&Hide All", lambda: self.add_mask(False))
@@ -422,6 +425,7 @@ class MainWindow(QMainWindow):
         tr.addActions([self.act_layer_rot_cw, self.act_layer_rot_ccw, self.act_layer_flip_h, self.act_layer_flip_v])
         l.addAction(self.act_lock_layer)
         l.addSeparator()
+        l.addActions([self.act_edit_text, self.act_rasterize_text])
         mk = l.addMenu("Layer &Mask")
         mk.addActions([self.act_mask_reveal, self.act_mask_hide])
         mk.addSeparator()
@@ -865,7 +869,7 @@ class MainWindow(QMainWindow):
         elif tool == "eyedropper":
             hint("Click: foreground colour.  Alt+click: background colour.  Samples all visible layers.")
         elif tool == "text":
-            hint("Click where the text should start.")
+            hint("Click to add text, or click existing text to edit it.")
         elif tool in ("hand", "zoom"):
             for text, fn in (("100%", self.act_actual.trigger), ("Fit", self.act_fit.trigger)):
                 b = QPushButton(text)
@@ -921,6 +925,7 @@ class MainWindow(QMainWindow):
         v.transform_state.connect(lambda on, v=v: v is self.view and self._build_options())
         v.text_requested.connect(self.add_text)
         doc.dirty_changed.connect(lambda d, v=v: self._update_tab_title(v))
+        doc.notice.connect(lambda msg, v=v: v is self.view and self.hint(msg))
         doc.history_changed.connect(self._update_actions)
         doc.selection_changed.connect(self._update_actions)
         doc.layers_changed.connect(self._update_actions)
@@ -1004,6 +1009,8 @@ class MainWindow(QMainWindow):
                       self.act_mask_select):
                 a.setEnabled(has_mask)
             self.act_mask_edit.setChecked(d.editing_mask)
+            for a in (self.act_edit_text, self.act_rasterize_text):
+                a.setEnabled(d.layer.text is not None)
             self.act_mask_disable.setChecked(has_mask and not d.layer.mask_enabled)
         for a in self.theme_actions.values():
             a.setEnabled(True)
@@ -1416,6 +1423,7 @@ class MainWindow(QMainWindow):
         p.fillRect(d.rect, Qt.transparent)
         p.end()
         d.layer.image = img
+        d._drop_text(d.layer)
         from .document import Layer
         d.layers.insert(d.active + 1, Layer(d._unique_name("Layer"), piece))
         d.active += 1
@@ -1634,17 +1642,37 @@ class MainWindow(QMainWindow):
         else:
             v._cancel_preview()
 
+    def text_layer_at(self, pt):
+        """Index of the text layer to edit for a click at `pt`: the active layer if it's a text layer under
+        the click, otherwise the topmost visible one, or None."""
+        d = self.doc
+        if d is None:
+            return None
+        order = [d.active] + [i for i in reversed(range(len(d.layers))) if i != d.active]
+        for i in order:
+            l = d.layers[i]
+            if l.text is not None and l.visible and textlib.hit(l.text, pt):
+                return i
+        return None
+
     def add_text(self, pt):
+        """Text tool click: edit the text layer under the click, or start a new one there."""
         v = self.view
         if v is None:
             return
+        i = self.text_layer_at(pt)
+        if i is not None:
+            self.edit_text(i)
+            return
         d = v.doc
-        dd = dlg.TextDialog(self, self.opts.primary, self.settings.value("text_font"),
-                            self.settings.value("text_size", 48, type=int))
+        info = textlib.default_info(self.opts.primary, self.settings.value("text_font"),
+                                    self.settings.value("text_size", 48, type=int))
+        info["matrix"] = QTransform.fromTranslate(round(pt.x()), round(pt.y()))
+        dd = dlg.TextDialog(self, info)
 
         def preview():
             img = dd.render()
-            v.text_preview = (img, pt) if img is not None else None
+            v.text_preview = (img, QPointF(round(pt.x()), round(pt.y()))) if img is not None else None
             v.viewport().update()
 
         dd.preview.connect(preview)
@@ -1653,16 +1681,51 @@ class MainWindow(QMainWindow):
         v.viewport().update()
         if not ok:
             return
-        self.settings.setValue("text_font", dd.font.currentFont().family())
-        self.settings.setValue("text_size", dd.size.value())
-        img = dd.render()
-        if img is None:
+        new = dd.info()
+        self.settings.setValue("text_font", new["family"])
+        self.settings.setValue("text_size", new["size"])
+        if not new["text"].strip():
             return
-        layer = new_image(d.width, d.height)
-        p = QPainter(layer)
-        p.drawImage(pt, img)
-        p.end()
-        d.add_layer(f"Text: {dd.summary()}", layer, label="Text")
+        d.add_text_layer(new)
+        self.hint("Click the text with the Text tool (or double-click its thumbnail) to edit it.")
+
+    @_need_doc
+    def edit_text(self, index=None):
+        v = self.view
+        d = self.doc
+        index = d.active if index is None else index
+        l = d.layers[index]
+        if l.text is None:
+            return
+        if index != d.active:
+            d.set_active(index)
+        if d.editing_mask:
+            d.set_edit_mask(False)
+        dd = dlg.TextDialog(self, l.text)
+
+        def preview():
+            info = dd.info()
+            v.override = {index: textlib.render_layer(info, d.width, d.height)}
+            v.comp = d.composite(override=v.override)
+            v.viewport().update()
+
+        dd.preview.connect(preview)
+        ok = dd.exec() == dlg.QDialog.Accepted
+        v.override = None
+        v.comp = d.composite()
+        v.viewport().update()
+        if not ok:
+            return
+        new = dd.info()
+        if not new["text"].strip():
+            self.hint("The text is empty, so it wasn't changed. Delete the layer to remove it.")
+            return
+        old = l.text
+        if all(new[k] == old[k] for k in new if k != "matrix"):
+            return
+        self.settings.setValue("text_font", new["family"])
+        self.settings.setValue("text_size", new["size"])
+        d.set_text(new, index)
 
     # ------------------------------------------------------------ view
     def toggle_grid(self):

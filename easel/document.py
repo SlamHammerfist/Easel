@@ -3,6 +3,7 @@ import numpy as np
 from PySide6.QtCore import QObject, QPoint, QPointF, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import QBitmap, QColor, QImage, QPainter, QPainterPath, QRegion, QTransform
 
+from . import text as textlib
 from .imageops import LAYER_FORMAT
 
 BLEND_MODES = [
@@ -41,7 +42,7 @@ def new_mask(w, h, reveal=True):
 
 class Layer:
     def __init__(self, name, image, visible=True, opacity=1.0, blend="normal", locked=False,
-                 mask=None, mask_enabled=True, edit_mask=False):
+                 mask=None, mask_enabled=True, edit_mask=False, text=None):
         self.name = name
         self.image = image
         self.visible = visible
@@ -51,11 +52,13 @@ class Layer:
         self.mask = mask                  # QImage (see new_mask) or None
         self.mask_enabled = mask_enabled  # Shift+click on the mask thumbnail turns it off without deleting it
         self.edit_mask = edit_mask        # painting / filters go to the mask instead of the pixels
+        self.text = text                  # editable text settings (see text.py) or None for a pixel layer
 
     def copy(self):
         # QImage copies share data until one side is painted on, so snapshots are cheap
         return Layer(self.name, QImage(self.image), self.visible, self.opacity, self.blend, self.locked,
-                     QImage(self.mask) if self.mask is not None else None, self.mask_enabled, self.edit_mask)
+                     QImage(self.mask) if self.mask is not None else None, self.mask_enabled, self.edit_mask,
+                     textlib.copy_info(self.text))
 
     @property
     def editing_mask(self):
@@ -72,6 +75,7 @@ class Layer:
 
 class Document(QObject):
     changed = Signal(QRect)          # pixels changed (null rect = everything)
+    notice = Signal(str)             # something worth a status-bar note (a text layer became pixels)
     layers_changed = Signal()        # layer list / properties / active layer
     selection_changed = Signal()
     history_changed = Signal()
@@ -327,6 +331,7 @@ class Document(QObject):
             p.drawImage(0, 0, top.masked_image())
         p.end()
         below.image = img
+        below.text = None
         del self.layers[self.active]
         self.active -= 1
         self.layers_changed.emit()
@@ -359,8 +364,48 @@ class Document(QObject):
             l.mask = to_mask(img)
         else:
             l.image = img
+            self._drop_text(l)
         self.changed.emit(rect or QRect())
         self.layers_changed.emit()
+
+    # ------------------------------------------------------------ text layers
+    def _drop_text(self, l):
+        if l.text is not None:
+            l.text = None
+            self.notice.emit(f"“{l.name}” is now a pixel layer, so its text can't be edited any more "
+                             "(undo to get the text back).")
+
+    def add_text_layer(self, info, name=None):
+        img = textlib.render_layer(info, self.width, self.height)
+        layer = self.add_layer(name or f"Text: {textlib.summary(info)}", img, label="Text")
+        layer.text = textlib.copy_info(info)
+        return layer
+
+    def set_text(self, info, index=None, label="Edit Text"):
+        """Change a text layer's text or style; its pixels are redrawn."""
+        index = self.active if index is None else index
+        l = self.layers[index]
+        self.checkpoint(label)
+        if l.name.startswith("Text: ") and l.text is not None and l.name == f"Text: {textlib.summary(l.text)}":
+            l.name = f"Text: {textlib.summary(info)}"    # keep an automatic name in step with the text
+        l.text = textlib.copy_info(info)
+        l.image = textlib.render_layer(l.text, self.width, self.height)
+        self.changed.emit(QRect())
+        self.layers_changed.emit()
+
+    def rasterize_text(self, index=None):
+        index = self.active if index is None else index
+        l = self.layers[index]
+        if l.text is None:
+            return
+        self.checkpoint("Rasterize Text")
+        l.text = None
+        self.layers_changed.emit()
+
+    def _retext(self, l, transform):
+        """Move a text layer's text by `transform` and redraw it."""
+        l.text["matrix"] = l.text["matrix"] * transform
+        l.image = textlib.render_layer(l.text, self.width, self.height)
 
     # ------------------------------------------------------------ layer masks
     def add_mask(self, from_selection=True, reveal=True):
@@ -392,6 +437,7 @@ class Document(QObject):
         self.checkpoint("Apply Layer Mask" if apply else "Delete Layer Mask")
         if apply and l.mask_enabled:
             l.image = apply_mask(l.image, l.mask)
+            self._drop_text(l)
         l.mask = None
         l.edit_mask = False
         l.mask_enabled = True
@@ -479,12 +525,18 @@ class Document(QObject):
         return self.selection.boundingRect().toAlignedRect().intersected(self.rect)
 
     # ------------------------------------------------------------ whole-image transforms
-    def _transform_all(self, label, w, h, fn, sel_fn=None, mask_fn=None):
+    def _transform_all(self, label, w, h, fn, sel_fn=None, mask_fn=None, matrix=None):
+        """`matrix`: the same change as a QTransform, so text layers are redrawn instead of resampled."""
         self.checkpoint(label)
         for l in self.layers:
-            l.image = fn(l.image)
             if l.mask is not None:
                 l.mask = (mask_fn or fn)(l.mask)
+            if l.text is not None and matrix is not None:
+                l.text["matrix"] = l.text["matrix"] * matrix
+                l.image = textlib.render_layer(l.text, w, h)
+            else:
+                l.image = fn(l.image)
+                l.text = None
         self.width, self.height = w, h
         if self.selection is not None:
             self.selection = sel_fn(self.selection) if sel_fn else None
@@ -499,7 +551,7 @@ class Document(QObject):
         sx, sy = w / self.width, h / self.height
         self._transform_all("Image Size", w, h,
                             lambda im: im.scaled(w, h, Qt.IgnoreAspectRatio, mode).convertToFormat(LAYER_FORMAT),
-                            lambda p: QTransform.fromScale(sx, sy).map(p))
+                            lambda p: QTransform.fromScale(sx, sy).map(p), matrix=QTransform.fromScale(sx, sy))
 
     def resize_canvas(self, w, h, ax=0.5, ay=0.5, fill=None):
         """ax, ay: anchor 0..1 (0.5, 0.5 = centre)."""
@@ -511,9 +563,11 @@ class Document(QObject):
             p.drawImage(dx, dy, im)
             p.end()
             return out
-        self._transform_all("Canvas Size", w, h, fn, lambda p: p.translated(dx, dy), lambda im: fn(im, True))
+        self._transform_all("Canvas Size", w, h, fn, lambda p: p.translated(dx, dy), lambda im: fn(im, True),
+                            matrix=QTransform.fromTranslate(dx, dy))
         if fill is not None:
             bg = self.layers[0]
+            bg.text = None
             out = new_image(w, h, fill)
             p = QPainter(out)
             p.drawImage(0, 0, bg.image)
@@ -534,14 +588,14 @@ class Document(QObject):
         elif degrees == 270:
             tr = QTransform(0, -1, 1, 0, 0, ow)
         self._transform_all(f"Rotate {degrees}°", w, h, lambda im: im.transformed(t).convertToFormat(LAYER_FORMAT),
-                            lambda p: tr.map(p))
+                            lambda p: tr.map(p), matrix=tr)
 
     def flip(self, horizontal=True):
         w, h = self.width, self.height
         tr = QTransform(-1, 0, 0, 1, w, 0) if horizontal else QTransform(1, 0, 0, -1, 0, h)
         orient = Qt.Horizontal if horizontal else Qt.Vertical
         self._transform_all("Flip Horizontal" if horizontal else "Flip Vertical", w, h,
-                            lambda im: im.flipped(orient), lambda p: tr.map(p))
+                            lambda im: im.flipped(orient), lambda p: tr.map(p), matrix=tr)
 
     def crop(self, rect, label="Crop"):
         rect = QRect(rect).normalized()
@@ -554,7 +608,8 @@ class Document(QObject):
             p.drawImage(-rect.x(), -rect.y(), im)
             p.end()
             return out
-        self._transform_all(label, rect.width(), rect.height(), fn, lambda p: None)
+        self._transform_all(label, rect.width(), rect.height(), fn, lambda p: None,
+                            matrix=QTransform.fromTranslate(-rect.x(), -rect.y()))
 
     # ------------------------------------------------------------ layer transforms
     def transform_layer(self, transform, label="Transform", smooth=True):
@@ -562,6 +617,13 @@ class Document(QObject):
         self.checkpoint(label)
         l = self.layer
         carry_mask = l.mask is not None and not l.editing_mask and self.selection is None
+        if l.text is not None and not l.editing_mask and self.selection is None:
+            self._retext(l, transform)
+            if carry_mask:
+                l.mask = transform_mask(l.mask, transform, smooth)
+            self.changed.emit(QRect())
+            self.layers_changed.emit()
+            return
         src = self.target
         mask = self.selection
         out = QImage(src)
@@ -595,6 +657,7 @@ class Document(QObject):
             l.mask = to_mask(out)
         else:
             l.image = out
+            self._drop_text(l)
         if carry_mask:
             l.mask = transform_mask(l.mask, transform, smooth)
         if mask is not None:

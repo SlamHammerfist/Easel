@@ -141,7 +141,8 @@ win.trim()
 # text
 win.set_tool("text")
 from easel import dialogs as dlg
-td = dlg.TextDialog(win, QColor("black"))
+from easel import text as textlib
+td = dlg.TextDialog(win, textlib.default_info("black"))
 td.edit.setPlainText("Hello"); assert td.render() is not None
 
 # save / load ORA and PNG

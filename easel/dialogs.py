@@ -246,86 +246,93 @@ class AdjustDialog(QDialog):
 
 
 class TextDialog(QDialog):
-    """Type text to place on a new layer; previewed live on the canvas."""
+    """Type text for a new text layer, or edit an existing one; previewed live on the canvas."""
     preview = Signal()
 
-    def __init__(self, parent, color, font_family=None, size=48):
+    def __init__(self, parent, info):
         super().__init__(parent)
-        self.setWindowTitle("Text")
-        self.color = QColor(color)
+        from . import text as textlib
+        self._textlib = textlib
+        editing = bool(info["text"])
+        self.setWindowTitle("Edit Text" if editing else "Text")
+        self.matrix = info["matrix"]
+        self.color = QColor(info["color"])
         lay = QVBoxLayout(self)
         self.edit = QPlainTextEdit()
         self.edit.setPlaceholderText("Type your text")
         self.edit.setFixedHeight(110)
+        self.edit.setPlainText(info["text"])
         lay.addWidget(self.edit)
         row = QHBoxLayout()
         self.font = QFontComboBox()
-        if font_family:
-            self.font.setCurrentFont(QFont(font_family))
-        self.size = _spin(4, 2000, size, " px")
+        self.font.setCurrentFont(QFont(info["family"]))
+        self.size = _spin(4, 2000, int(info["size"]), " px")
         self.bold = QToolButton()
         self.bold.setText("B")
         self.bold.setCheckable(True)
+        self.bold.setChecked(bool(info["bold"]))
         f = self.bold.font()
         f.setBold(True)
         self.bold.setFont(f)
         self.italic = QToolButton()
         self.italic.setText("I")
         self.italic.setCheckable(True)
+        self.italic.setChecked(bool(info["italic"]))
         f = self.italic.font()
         f.setItalic(True)
         self.italic.setFont(f)
         self.align = QComboBox()
-        self.align.addItems(["Left", "Center", "Right"])
+        for key, label in (("left", "Left"), ("center", "Center"), ("right", "Right")):
+            self.align.addItem(label, key)
+        self.align.setCurrentIndex(max(0, self.align.findData(info["align"])))
+        self.color_b = QToolButton()
+        self.color_b.setToolTip("Text colour")
+        self.color_b.setFixedSize(30, 26)
+        self.color_b.clicked.connect(self._pick_color)
+        self._show_color()
         row.addWidget(self.font, 1)
         row.addWidget(self.size)
         row.addWidget(self.bold)
         row.addWidget(self.italic)
         row.addWidget(self.align)
+        row.addWidget(self.color_b)
         lay.addLayout(row)
         self.aa = QCheckBox("Smooth edges")
-        self.aa.setChecked(True)
+        self.aa.setChecked(bool(info["aa"]))
         lay.addWidget(self.aa)
-        lay.addWidget(_buttons(self, "Add Text"))
+        lay.addWidget(_buttons(self, "Update Text" if editing else "Add Text"))
         for sig in (self.edit.textChanged, self.font.currentFontChanged, self.size.valueChanged, self.bold.toggled,
                     self.italic.toggled, self.align.currentIndexChanged, self.aa.toggled):
             sig.connect(lambda *a: self.preview.emit())
+        self.edit.setFocus()
+        self.edit.selectAll()
 
-    def qfont(self):
-        f = QFont(self.font.currentFont())
-        f.setPixelSize(self.size.value())
-        f.setBold(self.bold.isChecked())
-        f.setItalic(self.italic.isChecked())
-        return f
+    def _show_color(self):
+        c = self.color
+        self.color_b.setStyleSheet(f"QToolButton {{ background: {c.name()}; border: 1px solid #888; "
+                                   f"border-radius: 4px; }}")
+
+    def _pick_color(self):
+        from PySide6.QtWidgets import QColorDialog
+        c = QColorDialog.getColor(self.color, self, "Text Colour", QColorDialog.ShowAlphaChannel)
+        if c.isValid():
+            self.color = c
+            self._show_color()
+            self.preview.emit()
+
+    def info(self):
+        return {"text": self.edit.toPlainText(), "family": self.font.currentFont().family(),
+                "size": self.size.value(), "bold": self.bold.isChecked(), "italic": self.italic.isChecked(),
+                "align": self.align.currentData(), "aa": self.aa.isChecked(),
+                "color": self.color.name(QColor.HexArgb), "matrix": self.matrix}
 
     def render(self):
-        """The text as an image, and the offset of its top-left from the click point."""
-        text = self.edit.toPlainText()
-        if not text.strip():
-            return None
-        from PySide6.QtGui import QFontMetricsF
-        f = self.qfont()
-        fm = QFontMetricsF(f)
-        lines = text.split("\n")
-        w = max(fm.horizontalAdvance(l) for l in lines) + fm.averageCharWidth()
-        h = fm.lineSpacing() * len(lines) + fm.descent()
-        img = QImage(max(1, int(w + 4)), max(1, int(h + 4)), LAYER_FORMAT)
-        img.fill(Qt.transparent)
-        p = QPainter(img)
-        p.setRenderHint(QPainter.TextAntialiasing, self.aa.isChecked())
-        p.setRenderHint(QPainter.Antialiasing, self.aa.isChecked())
-        if not self.aa.isChecked():
-            f.setStyleStrategy(QFont.NoAntialias)
-        p.setFont(f)
-        p.setPen(self.color)
-        align = [Qt.AlignLeft, Qt.AlignHCenter, Qt.AlignRight][self.align.currentIndex()]
-        p.drawText(QRectF(2, 2, w, h), align | Qt.AlignTop, text)
-        p.end()
-        return img
+        """Just the text, as an image (None while it's empty)."""
+        return self._textlib.render(self.info())
 
     def summary(self):
-        t = self.edit.toPlainText().strip().replace("\n", " ")
-        return t[:24] + ("…" if len(t) > 24 else "")
+        return self._textlib.summary(self.info())
+
 
 
 class TransformDialog(QDialog):

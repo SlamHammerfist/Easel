@@ -1121,6 +1121,12 @@ class CanvasView(QAbstractScrollArea):
         if delta.isNull():
             self._cancel_preview()
             return
+        l = self.doc.layer
+        if l.text is not None and not l.editing_mask and self.doc.selection is None:
+            # a whole text layer moves its text, so it stays editable
+            self.override = None
+            self.doc.transform_layer(QTransform.fromTranslate(delta.x(), delta.y()), "Move")
+            return
         ov = self.override[self.doc.active]
         if isinstance(ov, tuple):
             self.doc.checkpoint("Move")
@@ -1270,6 +1276,13 @@ class CanvasView(QAbstractScrollArea):
         doc = self.doc
         self._xform_internal = True
         try:
+            l = doc.layers[x["layer"]]
+            if l.text is not None and x["sel"] is None and not x["editing_mask"]:
+                # a whole text layer: the text is redrawn through the transform, sharp and still editable
+                self.xform = None
+                self.override = None
+                doc.transform_layer(m, "Free Transform", x["smooth"])
+                return
             doc.checkpoint("Free Transform")
             self.xform = None
             self.override = None
@@ -1280,9 +1293,10 @@ class CanvasView(QAbstractScrollArea):
             doc.set_layer_image(out)
         finally:
             self._xform_internal = False
-        self.transform_state.emit(False)
-        self._update_cursor()
-        self.viewport().update()
+            if self.xform is None:
+                self.transform_state.emit(False)
+                self._update_cursor()
+                self.viewport().update()
 
     def cancel_transform(self, why=None):
         if self.xform is None:

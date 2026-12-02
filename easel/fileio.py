@@ -1,5 +1,6 @@
 """Opening and saving: flat images through Qt, layered documents as OpenRaster (.ora), which GIMP,
 Krita and MyPaint also read and write."""
+import json
 import os
 import zipfile
 import xml.etree.ElementTree as ET
@@ -8,6 +9,7 @@ from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
 from PySide6.QtGui import QImage, QImageReader, QPainter
 
 from .document import BLEND_ORA, ORA_BLEND, Document, Layer, new_image, new_mask
+from . import text as textlib
 from .imageops import LAYER_FORMAT
 
 NATIVE_EXT = ".ora"
@@ -66,6 +68,7 @@ def from_image(img, name="Background"):
 EASEL_NS = "https://github.com/SlamHammerfist/Easel/ora"
 ET.register_namespace("easel", EASEL_NS)
 MASK_ATTR, MASK_ON_ATTR = f"{{{EASEL_NS}}}mask", f"{{{EASEL_NS}}}mask-enabled"
+TEXT_ATTR = f"{{{EASEL_NS}}}text"     # a text layer's settings as JSON (other programs see its pixels)
 
 def _png_bytes(img):
     ba = QByteArray()
@@ -96,6 +99,8 @@ def save_ora(doc, path):
                            compress_type=zipfile.ZIP_STORED)
                 attrs[MASK_ATTR] = msrc
                 attrs[MASK_ON_ATTR] = "true" if l.mask_enabled else "false"
+            if l.text is not None:
+                attrs[TEXT_ATTR] = json.dumps(textlib.to_json(l.text), ensure_ascii=False)
             ET.SubElement(stack, "layer", attrs)
         z.writestr("stack.xml", ET.tostring(root, encoding="utf-8", xml_declaration=True))
         merged = doc.flattened()
@@ -143,6 +148,12 @@ def load_ora(path):
                             p.end()
                             layer.mask = mask
                             layer.mask_enabled = el.get(MASK_ON_ATTR, "true") != "false"
+                    tj = el.get(TEXT_ATTR)
+                    if tj:
+                        try:
+                            layer.text = textlib.from_json(json.loads(tj))
+                        except (ValueError, TypeError, KeyError):
+                            layer.text = None     # unreadable: keep it as a pixel layer
                     layers.append(layer)
         top = root.find("stack")
         walk(top if top is not None else [])
