@@ -226,9 +226,14 @@ class MainWindow(QMainWindow):
         if tip:
             a.setToolTip(tip)
         a.setCheckable(checkable)
-        a.triggered.connect(lambda checked=False: fn())
+        a.triggered.connect(lambda checked=False, a=a: (self._settle_transform(a), fn()))
         self.addAction(a)
         return a
+
+    def _settle_transform(self, action):
+        v = self.view
+        if v is not None and v.xform is not None and action not in getattr(self, "_view_actions", ()):
+            v.apply_transform()
 
     def _need_doc(fn):
         def wrapper(self, *a, **kw):
@@ -285,7 +290,8 @@ class MainWindow(QMainWindow):
                            "Ctrl+]")
         self.act_lower = A("Send &Backward", lambda: self.doc and self.doc.move_layer(self.doc.active, self.doc.active - 1),
                            "Ctrl+[")
-        self.act_transform = A("&Transform…", self.transform, "Ctrl+T")
+        self.act_transform = A("Free &Transform", self.free_transform, "Ctrl+T")
+        self.act_numeric_transform = A("&Numeric Transform…", self.transform)
         self.act_layer_flip_h = A("Flip Layer Horizontal", lambda: self.doc and self.doc.flip_layer(True))
         self.act_layer_flip_v = A("Flip Layer Vertical", lambda: self.doc and self.doc.flip_layer(False))
         self.act_layer_rot_cw = A("Rotate Layer 90° Clockwise", lambda: self.doc and self.doc.rotate_layer(90))
@@ -363,6 +369,12 @@ class MainWindow(QMainWindow):
             if len(group) > 1:
                 A(f"Cycle tool {letter}", lambda g=group: self._tool_key(g, True), "Shift+" + letter)
         self.act_menu = A("Menu", lambda: self.menu_btn.showMenu(), ["Alt+F", "F10"])
+        # commands that leave a free transform running (view changes, brush settings, undo cancels it)
+        self._view_actions = {self.act_zoom_in, self.act_zoom_out, self.act_fit, self.act_actual, self.act_grid,
+                              self.act_fullscreen, self.act_theme_toggle, self.act_shortcuts, self.act_about,
+                              self.act_menu, self.act_undo, self.act_redo, self.act_transform}
+        self._view_actions.update(a for a in self.actions() if a.text().startswith(
+            ("Swap", "Default", "Smaller", "Bigger", "Softer", "Harder", "Opacity")))
 
     def _build_menu(self):
         m = QMenu(self)
@@ -405,7 +417,7 @@ class MainWindow(QMainWindow):
         l.addSeparator()
         l.addActions([self.act_raise, self.act_lower])
         l.addSeparator()
-        l.addAction(self.act_transform)
+        l.addActions([self.act_transform, self.act_numeric_transform])
         tr = l.addMenu("Rotate && Flip Layer")
         tr.addActions([self.act_layer_rot_cw, self.act_layer_rot_ccw, self.act_layer_flip_h, self.act_layer_flip_v])
         l.addAction(self.act_lock_layer)
@@ -702,10 +714,34 @@ class MainWindow(QMainWindow):
         bar.clear()
         o = self.opts
         tool = self.tool
-        name = QLabel(TOOLS[tool][0])
+        v = self.view
+        xform = v is not None and v.xform is not None
+        name = QLabel("Free Transform" if xform else TOOLS[tool][0])
         name.setObjectName("toolName")
         bar.addWidget(name)
         bar.addSeparator()
+        if xform:
+            apply_b = QPushButton("Apply")
+            apply_b.setDefault(True)
+            apply_b.clicked.connect(lambda: self.view and self.view.apply_transform())
+            cancel_b = QPushButton("Cancel")
+            cancel_b.clicked.connect(lambda: self.view and self.view.cancel_transform())
+            bar.addWidget(apply_b)
+            bar.addWidget(cancel_b)
+            sm = QCheckBox("Smooth")
+            sm.setToolTip("Smooth (bilinear) resampling. Turn off for crisp pixel art.")
+            sm.setChecked(v.xform["smooth"])
+            sm.toggled.connect(lambda on: self.view and self.view.set_transform_smooth(on))
+            bar.addWidget(sm)
+            bar.addSeparator()
+            l = QLabel("Shift: keep proportions / 15° steps · Alt: from the centre · Ctrl: distort / skew")
+            l.setToolTip("Drag a corner or edge to resize, outside the box to rotate, inside to move; arrow keys "
+                         "nudge.\nShift keeps proportions (and rotates in 15° steps), Alt resizes from the "
+                         "centre, Ctrl+drag a corner distorts and an edge skews.\nEnter or double-click applies, "
+                         "Esc cancels.")
+            l.setObjectName("mutedLabel")
+            bar.addWidget(l)
+            return
 
         def spin(label, lo, hi, val, suffix, fn, width=78, slider=False):
             bar.addWidget(QLabel(label))
@@ -865,6 +901,7 @@ class MainWindow(QMainWindow):
         v.cursor_info.connect(lambda s, v=v: v is self.view and self.st_cursor.setText(s))
         v.tool_hint.connect(self.hint)
         v.crop_state.connect(self._crop_state)
+        v.transform_state.connect(lambda on, v=v: v is self.view and self._build_options())
         v.text_requested.connect(self.add_text)
         doc.dirty_changed.connect(lambda d, v=v: self._update_tab_title(v))
         doc.history_changed.connect(self._update_actions)
@@ -906,8 +943,7 @@ class MainWindow(QMainWindow):
         self._update_window_title()
         if self.view:
             self.view.setFocus()
-        if self.tool == "crop":
-            self._build_options()
+        self._build_options()
 
     def _update_status(self):
         d = self.doc
@@ -961,6 +997,9 @@ class MainWindow(QMainWindow):
 
     def _undo(self):
         v = self.view
+        if v and v.xform is not None:
+            v.cancel_transform()
+            return
         if v and v.drag is not None:
             return
         if v and v.crop_rect is not None:
@@ -970,7 +1009,7 @@ class MainWindow(QMainWindow):
 
     def _redo(self):
         v = self.view
-        if v and v.drag is not None:
+        if v and (v.drag is not None or v.xform is not None):
             return
         self.doc.redo()
 
@@ -1529,6 +1568,11 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ layers
     @_need_doc
+    def free_transform(self):
+        if self.view is not None:
+            self.view.begin_transform()
+
+    @_need_doc
     def transform(self):
         d = self.doc
         v = self.view
@@ -1626,7 +1670,7 @@ class MainWindow(QMainWindow):
             ("Selection", "Ctrl+A all · Ctrl+D deselect · Ctrl+Shift+I inverse · Shift adds · Alt subtracts · "
                           "Delete clears"),
             ("Layers", "Ctrl+Shift+N new · Ctrl+J duplicate · Ctrl+Shift+J layer via cut · Ctrl+E merge down · "
-                       "Ctrl+Shift+E merge visible · Ctrl+[ / ] move · Ctrl+T transform · F2 rename · "
+                       "Ctrl+Shift+E merge visible · Ctrl+[ / ] move · Ctrl+T free transform · F2 rename · "
                        "Ctrl+\\ edit mask / pixels · Shift+click mask thumbnail turns it off"),
             ("Adjust", "Ctrl+L levels · Ctrl+U hue/saturation · Ctrl+B colour balance · Ctrl+I invert · "
                        "Ctrl+Shift+U desaturate · Ctrl+Shift+L auto levels"),

@@ -355,7 +355,7 @@ class LayersPanel(QWidget):
         self.list.itemDoubleClicked.connect(lambda it: self.rename())
         self.list.eye_clicked.connect(self._toggle_eye)
         self.list.thumb_clicked.connect(self._thumb_clicked)
-        self.list.reordered.connect(lambda a, b: self.doc and self.doc.move_layer(a, b))
+        self.list.reordered.connect(lambda a, b: self.doc and (self._settle(), self.doc.move_layer(a, b)))
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._context)
         lay.addWidget(self.list, 1)
@@ -375,7 +375,7 @@ class LayersPanel(QWidget):
             b.setProperty("icon_name", name)
             b.setToolTip(tip)
             b.setAutoRaise(True)
-            b.clicked.connect(lambda _=False, fn=fn: self.doc and fn())
+            b.clicked.connect(lambda _=False, fn=fn: self.doc and (self._settle(), fn()))
             self.buttons[name] = b
             bar.addWidget(b)
             if name in ("merge", "down"):
@@ -418,6 +418,7 @@ class LayersPanel(QWidget):
         doc = self.doc
         if doc is None:
             return
+        self._settle()
         if mask and shift:
             doc.set_active(i)
             doc.set_mask_enabled(not doc.layers[i].mask_enabled, i)
@@ -467,21 +468,33 @@ class LayersPanel(QWidget):
         self.list.blockSignals(False)
         self.list.viewport().update()
 
+    def _settle(self):
+        """Apply a Free Transform in progress before the layers change."""
+        v = getattr(self.window(), "view", None)
+        if v is not None and getattr(v, "xform", None) is not None:
+            v.apply_transform()
+
     def _row_changed(self, row):
         if self.doc is None or row < 0:
             return
-        self.doc.set_active(len(self.doc.layers) - 1 - row)
+        new = len(self.doc.layers) - 1 - row
+        if new != self.doc.active:
+            self._settle()
+        self.doc.set_active(new)
 
     def _blend_changed(self):
         if self.doc is not None:
+            self._settle()
             self.doc.set_layer_props(self.doc.active, "Blend Mode", blend=self.blend.currentData())
             self.doc.end_prop_edit()
 
     def _opacity_changed(self, v):
         if self.doc is not None:
+            self._settle()
             self.doc.set_layer_props(self.doc.active, "Layer Opacity", opacity=v / 100.0)
 
     def _toggle_eye(self, i):
+        self._settle()
         l = self.doc.layers[i]
         self.doc.set_layer_props(i, "Hide Layer" if l.visible else "Show Layer", visible=not l.visible)
         self.doc.end_prop_edit()
