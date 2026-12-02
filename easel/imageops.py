@@ -35,6 +35,27 @@ def mask_to_array(img):
     return buf.reshape(h, img.bytesPerLine())[:, :w].copy()
 
 
+def mask_values(img):
+    """Layer-mask image -> (h, w) uint8: brightness times opacity, so white = 255 (shown) and black or
+    transparent = 0 (hidden). Reads the premultiplied pixels directly, which already include opacity."""
+    if img.format() != LAYER_FORMAT:
+        img = img.convertToFormat(LAYER_FORMAT)
+    w, h = img.width(), img.height()
+    if w == 0 or h == 0:
+        return np.zeros((h, w), np.uint8)
+    buf = np.frombuffer(img.constBits(), np.uint8, count=img.sizeInBytes())
+    px = buf.reshape(h, img.bytesPerLine())[:, :w * 4].reshape(h, w, 4)   # B, G, R, A in memory
+    b, g, r = (px[..., i].astype(np.uint16) for i in range(3))
+    return ((r * 77 + g * 150 + b * 29 + 128) >> 8).astype(np.uint8)
+
+
+def gray_image(values):
+    """(h, w) uint8 -> opaque grey layer-format image (how layer masks are stored)."""
+    v = np.ascontiguousarray(values, dtype=np.uint8)
+    h, w = v.shape
+    return QImage(v.data, w, h, w, QImage.Format_Grayscale8).convertToFormat(LAYER_FORMAT)
+
+
 def apply_masked(orig, new, mask):
     """Blend `new` over `orig` by `mask` (h, w uint8 or None = everywhere)."""
     if mask is None:

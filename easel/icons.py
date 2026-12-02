@@ -200,6 +200,11 @@ def _draw_tool(name, p, c):
         path.lineTo(8.5, 15)
         path.lineTo(8.5, 11.5)
         p.drawPath(path)
+    elif name == "mask":
+        # layer mask: a frame with a solid circle cut out of it
+        p.drawRoundedRect(QRectF(3.5, 5, 17, 14), 2.5, 2.5)
+        p.setBrush(QColor(c))
+        p.drawEllipse(QPointF(12, 12), 4, 4)
     elif name == "zoom":
         p.drawEllipse(QRectF(3.5, 3.5, 12, 12))
         _pen(p, c, 2.4)
@@ -211,7 +216,7 @@ def _draw_tool(name, p, c):
 
 TOOL_ICONS = {"move", "rect_select", "ellipse_select", "lasso", "wand", "crop", "eyedropper", "brush",
               "pencil", "eraser", "fill", "gradient", "clone", "smudge", "blur", "dodge", "text", "rect",
-              "ellipse", "line", "arrow", "zoom", "hand"}
+              "ellipse", "line", "arrow", "zoom", "hand", "mask"}
 
 
 def tool_pixmap(name, size, color):

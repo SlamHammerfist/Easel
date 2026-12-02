@@ -7,7 +7,7 @@ import xml.etree.ElementTree as ET
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
 from PySide6.QtGui import QImage, QImageReader, QPainter
 
-from .document import BLEND_ORA, ORA_BLEND, Document, Layer, new_image
+from .document import BLEND_ORA, ORA_BLEND, Document, Layer, new_image, new_mask
 from .imageops import LAYER_FORMAT
 
 NATIVE_EXT = ".ora"
@@ -61,6 +61,12 @@ def from_image(img, name="Background"):
 
 
 # ---------------------------------------------------------------- OpenRaster
+# OpenRaster has no layer masks, so Easel keeps them in its own namespaced attributes, which other
+# programs ignore (they show the layer unmasked; mergedimage.png still shows the masked result).
+EASEL_NS = "https://github.com/SlamHammerfist/Easel/ora"
+ET.register_namespace("easel", EASEL_NS)
+MASK_ATTR, MASK_ON_ATTR = f"{{{EASEL_NS}}}mask", f"{{{EASEL_NS}}}mask-enabled"
+
 def _png_bytes(img):
     ba = QByteArray()
     buf = QBuffer(ba)
@@ -84,6 +90,12 @@ def save_ora(doc, path):
                      "composite-op": BLEND_ORA.get(l.blend, "svg:src-over")}
             if l.locked:
                 attrs["alpha-preserve"] = "true"
+            if l.mask is not None:
+                msrc = f"data/mask{i}.png"
+                z.writestr(msrc, _png_bytes(l.mask.convertToFormat(QImage.Format_Grayscale8)),
+                           compress_type=zipfile.ZIP_STORED)
+                attrs[MASK_ATTR] = msrc
+                attrs[MASK_ON_ATTR] = "true" if l.mask_enabled else "false"
             ET.SubElement(stack, "layer", attrs)
         z.writestr("stack.xml", ET.tostring(root, encoding="utf-8", xml_declaration=True))
         merged = doc.flattened()
@@ -116,9 +128,22 @@ def load_ora(path):
                         p = QPainter(canvas)
                         p.drawImage(int(float(el.get("x", 0))), int(float(el.get("y", 0))), img)
                         p.end()
-                    layers.append(Layer(el.get("name") or "Layer", canvas, vis, max(0.0, min(1.0, op)),
-                                        ORA_BLEND.get(el.get("composite-op", "svg:src-over"), "normal"),
-                                        el.get("alpha-preserve") == "true"))
+                    layer = Layer(el.get("name") or "Layer", canvas, vis, max(0.0, min(1.0, op)),
+                                  ORA_BLEND.get(el.get("composite-op", "svg:src-over"), "normal"),
+                                  el.get("alpha-preserve") == "true")
+                    msrc = el.get(MASK_ATTR)
+                    if msrc and msrc in z.namelist():
+                        m = QImage()
+                        m.loadFromData(z.read(msrc))
+                        if not m.isNull():
+                            mask = new_mask(w, h)
+                            p = QPainter(mask)
+                            p.drawImage(int(float(el.get("x", 0))), int(float(el.get("y", 0))),
+                                        m.convertToFormat(LAYER_FORMAT))
+                            p.end()
+                            layer.mask = mask
+                            layer.mask_enabled = el.get(MASK_ON_ATTR, "true") != "false"
+                    layers.append(layer)
         top = root.find("stack")
         walk(top if top is not None else [])
     if not layers:

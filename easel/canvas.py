@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QAbstractScrollArea
 
 from . import imageops as ops
 from . import theme
-from .document import mask_to_path, new_image, rect_path
+from .document import mask_to_path, new_image, new_mask, rect_path
 from .imageops import LAYER_FORMAT
 
 PAINT_TOOLS = ("brush", "pencil", "eraser", "clone")
@@ -544,9 +544,9 @@ class CanvasView(QAbstractScrollArea):
         elif tool == "fill":
             self._fill(pt)
         elif tool == "gradient":
-            self.drag = {"kind": "gradient", "start": pt, "end": pt, "base": QImage(layer.image)}
+            self.drag = {"kind": "gradient", "start": pt, "end": pt, "base": QImage(self.doc.target)}
         elif tool in SHAPE_TOOLS:
-            self.drag = {"kind": "shape", "start": pt, "end": pt, "base": QImage(layer.image)}
+            self.drag = {"kind": "shape", "start": pt, "end": pt, "base": QImage(self.doc.target)}
         elif tool == "move":
             self._begin_move(pt)
         elif tool == "crop":
@@ -703,10 +703,9 @@ class CanvasView(QAbstractScrollArea):
 
     # ------------------------------------------------------------ brush strokes
     def _begin_stroke(self, pt, line_from_last):
-        layer = self.doc.layer
         tool = self.tool
         label = {"brush": "Brush", "pencil": "Pencil", "eraser": "Eraser", "clone": "Clone Stamp"}[tool]
-        base = QImage(layer.image)
+        base = QImage(self.doc.target)
         stroke = new_image(self.doc.width, self.doc.height)
         if tool == "pencil":
             pt = QPointF(math.floor(pt.x()) + 0.5, math.floor(pt.y()) + 0.5)
@@ -743,7 +742,12 @@ class CanvasView(QAbstractScrollArea):
             q.end()
             p.drawImage(QPointF(pt.x() - tip.width() / 2, pt.y() - tip.height() / 2), piece)
         else:
-            color = QColor(o.primary) if tool != "eraser" else QColor(0, 0, 0)
+            if tool != "eraser":
+                color = QColor(o.primary)
+            elif self.doc.editing_mask:
+                color = QColor(o.secondary)
+            else:
+                color = QColor(0, 0, 0)
             color.setAlpha(255)
             aliased = tool == "pencil"
             tip = brush_tip(max(1, o.size), 1.0 if aliased else o.hardness, color, aliased)
@@ -793,9 +797,9 @@ class CanvasView(QAbstractScrollArea):
         if self.doc.selection is not None:
             p.setClipPath(self.doc.selection)
         p.setOpacity(self.opts.opacity)
-        if self.tool == "eraser":
+        if self.tool == "eraser" and not self.doc.editing_mask:
             p.setCompositionMode(QPainter.CompositionMode_DestinationOut)
-        elif self.doc.layer.locked:
+        elif self.doc.target_locked:
             p.setCompositionMode(QPainter.CompositionMode_SourceAtop)
         else:
             p.setCompositionMode(QPainter.CompositionMode_SourceOver)
@@ -810,7 +814,7 @@ class CanvasView(QAbstractScrollArea):
         x, y = int(pt.x()), int(pt.y())
         if not (0 <= x < self.doc.width and 0 <= y < self.doc.height):
             return
-        src = self.doc.composite() if self.opts.sample_merged else self.doc.layer.image
+        src = self.doc.composite() if self.opts.sample_merged else self.doc.target
         arr = ops.to_array(src)
         mask = ops.flood_mask(arr, x, y, self.opts.tolerance, self.opts.contiguous)
         h, w = mask.shape
@@ -819,12 +823,12 @@ class CanvasView(QAbstractScrollArea):
         fill[...] = (c.red(), c.green(), c.blue(), 0)
         fill[..., 3] = mask.astype("uint8") * 255
         fimg = ops.to_qimage(fill)
-        out = QImage(self.doc.layer.image).copy()
+        out = QImage(self.doc.target).copy()
         p = QPainter(out)
         if self.doc.selection is not None:
             p.setClipPath(self.doc.selection)
         p.setOpacity(self.opts.opacity)
-        if self.doc.layer.locked:
+        if self.doc.target_locked:
             p.setCompositionMode(QPainter.CompositionMode_SourceAtop)
         p.drawImage(0, 0, fimg)
         p.end()
@@ -861,7 +865,7 @@ class CanvasView(QAbstractScrollArea):
         if self.doc.selection is not None:
             p.setClipPath(self.doc.selection)
         p.setOpacity(o.opacity)
-        if self.doc.layer.locked:
+        if self.doc.target_locked:
             p.setCompositionMode(QPainter.CompositionMode_SourceAtop)
         p.fillRect(self.doc.rect, QBrush(g))
         p.end()
@@ -894,7 +898,7 @@ class CanvasView(QAbstractScrollArea):
         if self.doc.selection is not None:
             p.setClipPath(self.doc.selection)
         p.setOpacity(o.opacity)
-        if self.doc.layer.locked:
+        if self.doc.target_locked:
             p.setCompositionMode(QPainter.CompositionMode_SourceAtop)
         stroke_col = o.primary if o.shape_mode == "stroke" else o.secondary
         pen = QPen(stroke_col, o.line_width, Qt.SolidLine, Qt.RoundCap, Qt.MiterJoin)
@@ -951,7 +955,7 @@ class CanvasView(QAbstractScrollArea):
             if mode == "new":
                 self.doc.deselect()
             return
-        src = self.doc.composite() if self.opts.sample_merged else self.doc.layer.image
+        src = self.doc.composite() if self.opts.sample_merged else self.doc.target
         mask = ops.flood_mask(ops.to_array(src), x, y, self.opts.tolerance, self.opts.contiguous)
         self.viewport().setCursor(Qt.WaitCursor)
         try:
@@ -963,7 +967,7 @@ class CanvasView(QAbstractScrollArea):
     # ------------------------------------------------------------ move
     def _begin_move(self, pt):
         layer = self.doc.layer
-        base = QImage(layer.image)
+        base = QImage(self.doc.target)
         sel = self.doc.selection
         if sel is not None:
             piece = new_image(self.doc.width, self.doc.height)
@@ -977,9 +981,14 @@ class CanvasView(QAbstractScrollArea):
             p.setCompositionMode(QPainter.CompositionMode_Clear)
             p.fillRect(self.doc.rect, Qt.transparent)
             p.end()
+        elif layer.editing_mask:
+            piece, hole = base, new_mask(self.doc.width, self.doc.height)
         else:
             piece, hole = base, new_image(self.doc.width, self.doc.height)
-        self.drag = {"kind": "move", "start": pt, "piece": piece, "hole": hole, "delta": QPoint(0, 0)}
+        # moving all of a layer's pixels takes its mask along (Photoshop's linked mask)
+        carry = layer.mask if (sel is None and not layer.editing_mask) else None
+        self.drag = {"kind": "move", "start": pt, "piece": piece, "hole": hole, "delta": QPoint(0, 0),
+                     "mask": carry}
 
     def _preview_move(self, delta):
         d = self.drag
@@ -990,14 +999,31 @@ class CanvasView(QAbstractScrollArea):
         p.end()
         if self.doc.selection is not None:
             d["sel_offset"] = QPointF(delta)
-        self._set_preview(out)
+        if d.get("mask") is not None:
+            m = new_mask(self.doc.width, self.doc.height)
+            p = QPainter(m)
+            p.drawImage(delta, d["mask"])
+            p.end()
+            d["moved_mask"] = m
+            self.override = {self.doc.active: (out, m)}
+            self.doc.composite(self.doc.rect, self.override, self.comp)
+            self.viewport().update()
+        else:
+            self._set_preview(out)
 
     def _finish_move(self, d):
         delta = d["delta"]
         if delta.isNull():
             self._cancel_preview()
             return
-        self._commit("Move", self.override[self.doc.active])
+        ov = self.override[self.doc.active]
+        if isinstance(ov, tuple):
+            self.doc.checkpoint("Move")
+            self.override = None
+            self.doc.layer.mask = d["moved_mask"]
+            self.doc.set_layer_image(ov[0])
+        else:
+            self._commit("Move", ov)
         if self.doc.selection is not None:
             self.doc.set_selection(self.doc.selection.translated(QPointF(delta)), record=False)
 

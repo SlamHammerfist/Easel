@@ -164,6 +164,15 @@ class ColorPanel(QWidget):
 
 
 # ---------------------------------------------------------------- layers
+def thumb_rects(row_rect, has_mask):
+    """(pixels thumbnail, mask thumbnail or None) for a row of the layer list."""
+    r = QRectF(row_rect).adjusted(4, 2, -4, -2)
+    w = 44 if has_mask else 52
+    img = QRectF(r.left() + 32, r.top() + 4, w, r.height() - 8)
+    mask = QRectF(img.right() + 6, img.top(), w, img.height()) if has_mask else None
+    return img, mask
+
+
 class LayerDelegate(QStyledItemDelegate):
     ROW = 48
 
@@ -202,23 +211,36 @@ class LayerDelegate(QStyledItemDelegate):
         if not layer.visible:
             p.setPen(QPen(QColor(t["icon_disabled"]), 1.6))
             p.drawLine(eye.topLeft() + QPointF(4, 4), eye.bottomRight() - QPointF(4, 4))
-        # thumbnail
-        th = QRectF(r.left() + 32, r.top() + 4, 52, r.height() - 8)
+        # thumbnails: pixels, then the mask if there is one; the one being edited gets an accent frame
+        th, mth = thumb_rects(option.rect, layer.mask is not None)
         img = layer.image
         scale = min(th.width() / img.width(), th.height() / img.height())
         tw, thh = img.width() * scale, img.height() * scale
-        tr = QRectF(th.center().x() - tw / 2, th.center().y() - thh / 2, tw, thh)
-        p.setPen(Qt.NoPen)
-        p.setBrush(self.checker)
-        p.drawRect(tr)
-        thumb = self.panel.thumb(li)
-        if thumb is not None:
-            p.drawImage(tr, thumb)
-        p.setPen(QPen(QColor(t["thumb_frame"]), 1))
-        p.setBrush(Qt.NoBrush)
-        p.drawRect(tr)
+        for box, is_mask in ((th, False), (mth, True)):
+            if box is None:
+                continue
+            tr = QRectF(box.center().x() - tw / 2, box.center().y() - thh / 2, tw, thh)
+            p.setPen(Qt.NoPen)
+            p.setBrush(self.checker)
+            p.drawRect(tr)
+            thumb = self.panel.thumb(li, is_mask)
+            if thumb is not None:
+                p.drawImage(tr, thumb)
+            target = layer.edit_mask == is_mask and layer.mask is not None
+            if target:
+                p.setPen(QPen(QColor(t["accent"]), 2))
+                p.setBrush(Qt.NoBrush)
+                p.drawRect(tr.adjusted(-1.5, -1.5, 1.5, 1.5))
+            else:
+                p.setPen(QPen(QColor(t["thumb_frame"]), 1))
+                p.setBrush(Qt.NoBrush)
+                p.drawRect(tr)
+            if is_mask and not layer.mask_enabled:
+                p.setPen(QPen(QColor("#e5484d"), 2))
+                p.drawLine(tr.topLeft() + QPointF(3, 3), tr.bottomRight() - QPointF(3, 3))
+                p.drawLine(tr.topRight() + QPointF(-3, 3), tr.bottomLeft() + QPointF(3, -3))
         # name + details
-        tx = th.right() + 10
+        tx = (mth or th).right() + 10
         f = p.font()
         f.setPointSizeF(9.5)
         f.setBold(li == doc.active)
@@ -232,6 +254,10 @@ class LayerDelegate(QStyledItemDelegate):
             details.append(dict((k, l) for k, l, _, _ in BLEND_MODES)[layer.blend])
         if layer.opacity < 0.999:
             details.append(f"{round(layer.opacity * 100)}%")
+        if layer.editing_mask:
+            details.append("editing mask")
+        elif layer.mask is not None and not layer.mask_enabled:
+            details.append("mask off")
         if details:
             f.setBold(False)
             f.setPointSizeF(8.5)
@@ -247,6 +273,7 @@ class LayerDelegate(QStyledItemDelegate):
 class LayerList(QListWidget):
     reordered = Signal(int, int)   # from layer index, to layer index
     eye_clicked = Signal(int)
+    thumb_clicked = Signal(int, bool, bool)   # layer index, mask thumbnail?, Shift held
 
     def __init__(self):
         super().__init__()
@@ -262,6 +289,17 @@ class LayerList(QListWidget):
         if item is not None and e.position().x() < 34 and e.button() == Qt.LeftButton:
             self.eye_clicked.emit(item.data(Qt.UserRole))
             return
+        if item is not None and e.button() == Qt.LeftButton:
+            panel = self.parent()
+            doc = getattr(panel, "doc", None)
+            li = item.data(Qt.UserRole)
+            if doc is not None and li < len(doc.layers) and doc.layers[li].mask is not None:
+                img_r, mask_r = thumb_rects(self.visualItemRect(item), True)
+                pos = e.position()
+                if mask_r.adjusted(-3, -3, 3, 3).contains(pos) or img_r.adjusted(-3, -3, 3, 3).contains(pos):
+                    self.thumb_clicked.emit(li, mask_r.adjusted(-3, -3, 3, 3).contains(pos),
+                                            bool(e.modifiers() & Qt.ShiftModifier))
+                    return
         super().mousePressEvent(e)
 
     def startDrag(self, actions):
@@ -316,6 +354,7 @@ class LayersPanel(QWidget):
         self.list.currentRowChanged.connect(self._row_changed)
         self.list.itemDoubleClicked.connect(lambda it: self.rename())
         self.list.eye_clicked.connect(self._toggle_eye)
+        self.list.thumb_clicked.connect(self._thumb_clicked)
         self.list.reordered.connect(lambda a, b: self.doc and self.doc.move_layer(a, b))
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._context)
@@ -328,6 +367,7 @@ class LayersPanel(QWidget):
                               ("merge", "Merge down (Ctrl+E)", lambda: self.doc.merge_down()),
                               ("up", "Move layer up", lambda: self.doc.move_layer(self.doc.active, self.doc.active + 1)),
                               ("down", "Move layer down", lambda: self.doc.move_layer(self.doc.active, self.doc.active - 1)),
+                              ("mask", "Add a layer mask (shows the selection, if any)", self._mask_button),
                               ("lock", "Lock transparent pixels", self._toggle_lock),
                               ("delete", "Delete layer", lambda: self.doc.delete_layer())):
             b = QToolButton()
@@ -359,18 +399,37 @@ class LayersPanel(QWidget):
             doc.changed.connect(self._pixels_changed)
         self.refresh()
 
-    def thumb(self, i):
+    def thumb(self, i, mask=False):
         doc = self.doc
         if doc is None or i >= len(doc.layers):
             return None
-        img = doc.layers[i].image
+        img = doc.layers[i].mask if mask else doc.layers[i].image
+        if img is None:
+            return None
         key = img.cacheKey()
-        cached = self._thumbs.get(i)
+        cached = self._thumbs.get((i, mask))
         if cached is None or cached[0] != key:
             t = img.scaled(104, 80, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-            self._thumbs[i] = (key, t)
+            self._thumbs[(i, mask)] = (key, t)
             return t
         return cached[1]
+
+    def _thumb_clicked(self, i, mask, shift):
+        doc = self.doc
+        if doc is None:
+            return
+        if mask and shift:
+            doc.set_active(i)
+            doc.set_mask_enabled(not doc.layers[i].mask_enabled, i)
+        else:
+            doc.set_edit_mask(mask, i)
+
+    def _mask_button(self):
+        win = self.window()
+        if self.doc.layer.mask is None and hasattr(win, "add_mask"):
+            win.add_mask(True)
+        elif hasattr(win, "toggle_edit_mask"):
+            win.toggle_edit_mask()
 
     def _pixels_changed(self, rect):
         self._thumb_timer.start()
@@ -403,6 +462,8 @@ class LayersPanel(QWidget):
             self.buttons["delete"].setEnabled(len(doc.layers) > 1)
             self.buttons["up"].setEnabled(doc.active < len(doc.layers) - 1)
             self.buttons["down"].setEnabled(doc.active > 0)
+            self.buttons["mask"].setToolTip("Edit the layer's pixels / its mask (Ctrl+\\)" if l.mask is not None
+                                            else "Add a layer mask (shows the selection, if any)")
         self.list.blockSignals(False)
         self.list.viewport().update()
 
@@ -447,7 +508,8 @@ class LayersPanel(QWidget):
         m = QMenu(self)
         for name in ("act_new_layer", "act_dup_layer", "act_rename_layer", "act_delete_layer", None,
                      "act_merge_down", "act_merge_visible", "act_flatten", None, "act_layer_from_sel",
-                     "act_lock_layer"):
+                     "act_lock_layer", None, "act_mask_reveal", "act_mask_hide", "act_mask_edit",
+                     "act_mask_disable", "act_mask_apply", "act_mask_delete", "act_mask_select"):
             if name is None:
                 m.addSeparator()
             elif hasattr(win, name):

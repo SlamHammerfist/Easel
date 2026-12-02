@@ -46,6 +46,11 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
 - 13 blend modes: Normal, Multiply, Screen, Overlay, Darken, Lighten, Color Dodge/Burn, Hard/Soft Light,
   Difference, Exclusion, Linear Dodge (Add)
 - Merge down, merge visible, flatten, layer via cut, transform (scale / rotate / move), flip & rotate layer
+- **Layer masks**: hide parts of a layer without erasing them. Paint black to hide and white to show (grey
+  for partly); every brush, fill, gradient, filter and adjustment works on the mask. Start from the selection
+  (Reveal/Hide Selection) or Reveal/Hide All. Click a thumbnail (or Ctrl+\) to choose pixels or mask;
+  Shift+click the mask to turn it off. Apply, delete or load it as a selection. Masks move and transform with
+  their layer and are saved in .ora files (other programs show those layers unmasked)
 
 **Tools** (Photoshop-style shortcuts; Shift+letter cycles a group)
 - Move (V), Rectangular / Elliptical Marquee (M), Lasso (L), Magic Wand (W, tolerance, contiguous,
@@ -101,6 +106,7 @@ existing installs take the full installer instead.
 
 ```powershell
 .\.venv\Scripts\python tests\smoke_test.py         # the editor
+.\.venv\Scripts\python tests\mask_test.py          # layer masks
 .\.venv\Scripts\python tests\updater_test.py       # update checks and downloads, against a local fake GitHub
 .\.venv\Scripts\python tests\update_apply_test.py  # the real update helper on a copy of dist\EaselApp
 ```

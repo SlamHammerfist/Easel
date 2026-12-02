@@ -291,6 +291,15 @@ class MainWindow(QMainWindow):
         self.act_layer_rot_cw = A("Rotate Layer 90° Clockwise", lambda: self.doc and self.doc.rotate_layer(90))
         self.act_layer_rot_ccw = A("Rotate Layer 90° Counter-clockwise", lambda: self.doc and self.doc.rotate_layer(-90))
         self.act_lock_layer = A("Lock &Transparent Pixels", lambda: self.doc and self.layers._toggle_lock(), "/")
+        # layer masks
+        self.act_mask_reveal = A("&Reveal All", lambda: self.add_mask(True))
+        self.act_mask_hide = A("&Hide All", lambda: self.add_mask(False))
+        self.act_mask_edit = A("&Edit Mask", self.toggle_edit_mask, "Ctrl+\\", checkable=True)
+        self.act_mask_disable = A("&Disable Mask", lambda: self.doc and self.doc.set_mask_enabled(
+            not self.doc.layer.mask_enabled), checkable=True)
+        self.act_mask_apply = A("&Apply Mask", lambda: self.doc and self.doc.delete_mask(apply=True))
+        self.act_mask_delete = A("De&lete Mask", lambda: self.doc and self.doc.delete_mask())
+        self.act_mask_select = A("Load Mask as &Selection", lambda: self.doc and self.doc.selection_from_mask())
         # select
         self.act_sel_all = A("&All", lambda: self.doc and self.doc.select_all(), "Ctrl+A")
         self.act_deselect = A("&Deselect", lambda: self.doc and self.doc.deselect(), "Ctrl+D")
@@ -400,6 +409,15 @@ class MainWindow(QMainWindow):
         tr = l.addMenu("Rotate && Flip Layer")
         tr.addActions([self.act_layer_rot_cw, self.act_layer_rot_ccw, self.act_layer_flip_h, self.act_layer_flip_v])
         l.addAction(self.act_lock_layer)
+        l.addSeparator()
+        mk = l.addMenu("Layer &Mask")
+        mk.addActions([self.act_mask_reveal, self.act_mask_hide])
+        mk.addSeparator()
+        mk.addActions([self.act_mask_edit, self.act_mask_disable])
+        mk.addSeparator()
+        mk.addActions([self.act_mask_apply, self.act_mask_delete])
+        mk.addSeparator()
+        mk.addAction(self.act_mask_select)
         l.addSeparator()
         l.addActions([self.act_merge_down, self.act_merge_visible, self.act_flatten])
         s = m.addMenu("&Select")
@@ -923,6 +941,17 @@ class MainWindow(QMainWindow):
             self.act_merge_down.setEnabled(d.active > 0)
             self.act_delete_layer.setEnabled(len(d.layers) > 1)
             self.act_lock_layer.setText("Unlock Transparent Pixels" if d.layer.locked else "Lock Transparent Pixels")
+            has_mask = d.layer.mask is not None
+            sel_word = "Selection" if sel else "All"
+            self.act_mask_reveal.setText(f"&Reveal {sel_word}")
+            self.act_mask_hide.setText(f"&Hide {sel_word}")
+            for a in (self.act_mask_reveal, self.act_mask_hide):
+                a.setEnabled(not has_mask)
+            for a in (self.act_mask_edit, self.act_mask_disable, self.act_mask_apply, self.act_mask_delete,
+                      self.act_mask_select):
+                a.setEnabled(has_mask)
+            self.act_mask_edit.setChecked(d.editing_mask)
+            self.act_mask_disable.setChecked(has_mask and not d.layer.mask_enabled)
         for a in self.theme_actions.values():
             a.setEnabled(True)
 
@@ -1232,7 +1261,7 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ edit
     def _selected_pixels(self, merged=False):
         d = self.doc
-        src = d.composite() if merged else d.layer.image
+        src = d.composite() if merged else d.target
         r = d.selection_bounds()
         if r.isEmpty():
             return None
@@ -1271,7 +1300,7 @@ class MainWindow(QMainWindow):
     def clear(self, label="Clear"):
         d = self.doc
         d.checkpoint(label)
-        img = QImage(d.layer.image)
+        img = QImage(d.target)
         p = QPainter(img)
         p.setCompositionMode(QPainter.CompositionMode_Clear)
         if d.selection is not None:
@@ -1285,11 +1314,11 @@ class MainWindow(QMainWindow):
         d = self.doc
         color = self.opts.secondary if background else self.opts.primary
         d.checkpoint("Fill")
-        img = QImage(d.layer.image)
+        img = QImage(d.target)
         p = QPainter(img)
         if d.selection is not None:
             p.setClipPath(d.selection)
-        if d.layer.locked:
+        if d.target_locked:
             p.setCompositionMode(QPainter.CompositionMode_SourceAtop)
         p.fillRect(d.rect, color)
         p.end()
@@ -1305,7 +1334,7 @@ class MainWindow(QMainWindow):
         if not ok:
             return
         d.checkpoint("Stroke")
-        img = QImage(d.layer.image)
+        img = QImage(d.target)
         p = QPainter(img)
         p.setRenderHint(QPainter.Antialiasing)
         from PySide6.QtGui import QPen
@@ -1381,7 +1410,7 @@ class MainWindow(QMainWindow):
         if not d.layer.visible:
             self.hint("The current layer is hidden.")
             return None
-        return ops.to_array(d.layer.image), d.selection_mask()
+        return ops.to_array(d.target), d.selection_mask()
 
     @_need_doc
     def adjust(self, key):
@@ -1477,6 +1506,27 @@ class MainWindow(QMainWindow):
         d.selection_changed.emit()
         self.hint(f"Feathered by {r} px: adjustments and filters now fade out at the edge.")
 
+    # ------------------------------------------------------------ layer masks
+    @_need_doc
+    def add_mask(self, reveal=True):
+        d = self.doc
+        if d.layer.mask is not None:
+            self.toggle_edit_mask(True)
+            return
+        d.add_mask(from_selection=True, reveal=reveal)
+        self.hint("Editing the layer mask: paint black to hide, white to show. Ctrl+\\ switches back to the "
+                  "layer's pixels.")
+
+    @_need_doc
+    def toggle_edit_mask(self, on=None):
+        d = self.doc
+        if d.layer.mask is None:
+            return
+        if on is None:
+            on = not d.editing_mask
+        d.set_edit_mask(on)
+        self.hint("Editing the layer mask: black hides, white shows." if on else "Editing the layer's pixels.")
+
     # ------------------------------------------------------------ layers
     @_need_doc
     def transform(self):
@@ -1485,7 +1535,7 @@ class MainWindow(QMainWindow):
         b = QRectF(d.selection_bounds())
         c = b.center()
         dd = dlg.TransformDialog(self, d.has_selection())
-        base = d.layer.image
+        base = d.target
 
         def matrix(vals):
             return QTransform().translate(c.x() + vals["dx"], c.y() + vals["dy"]).rotate(vals["angle"]) \
@@ -1576,7 +1626,8 @@ class MainWindow(QMainWindow):
             ("Selection", "Ctrl+A all · Ctrl+D deselect · Ctrl+Shift+I inverse · Shift adds · Alt subtracts · "
                           "Delete clears"),
             ("Layers", "Ctrl+Shift+N new · Ctrl+J duplicate · Ctrl+Shift+J layer via cut · Ctrl+E merge down · "
-                       "Ctrl+Shift+E merge visible · Ctrl+[ / ] move · Ctrl+T transform · F2 rename"),
+                       "Ctrl+Shift+E merge visible · Ctrl+[ / ] move · Ctrl+T transform · F2 rename · "
+                       "Ctrl+\\ edit mask / pixels · Shift+click mask thumbnail turns it off"),
             ("Adjust", "Ctrl+L levels · Ctrl+U hue/saturation · Ctrl+B colour balance · Ctrl+I invert · "
                        "Ctrl+Shift+U desaturate · Ctrl+Shift+L auto levels"),
             ("View", "Ctrl+wheel or Ctrl +/- zoom · Ctrl+0 fit · Ctrl+1 100% · hold Space to pan · F11 full screen"),

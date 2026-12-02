@@ -34,18 +34,40 @@ def new_image(w, h, fill=None):
     return img
 
 
+def new_mask(w, h, reveal=True):
+    """A layer mask: an opaque greyscale image in the layer format. White shows the layer, black hides it."""
+    return new_image(w, h, "#ffffff" if reveal else "#000000")
+
+
 class Layer:
-    def __init__(self, name, image, visible=True, opacity=1.0, blend="normal", locked=False):
+    def __init__(self, name, image, visible=True, opacity=1.0, blend="normal", locked=False,
+                 mask=None, mask_enabled=True, edit_mask=False):
         self.name = name
         self.image = image
         self.visible = visible
         self.opacity = opacity
         self.blend = blend
         self.locked = locked   # lock transparent pixels (paint only where there is already paint)
+        self.mask = mask                  # QImage (see new_mask) or None
+        self.mask_enabled = mask_enabled  # Shift+click on the mask thumbnail turns it off without deleting it
+        self.edit_mask = edit_mask        # painting / filters go to the mask instead of the pixels
 
     def copy(self):
         # QImage copies share data until one side is painted on, so snapshots are cheap
-        return Layer(self.name, QImage(self.image), self.visible, self.opacity, self.blend, self.locked)
+        return Layer(self.name, QImage(self.image), self.visible, self.opacity, self.blend, self.locked,
+                     QImage(self.mask) if self.mask is not None else None, self.mask_enabled, self.edit_mask)
+
+    @property
+    def editing_mask(self):
+        return self.edit_mask and self.mask is not None
+
+    def active_mask(self):
+        return self.mask if self.mask is not None and self.mask_enabled else None
+
+    def masked_image(self):
+        """The layer's pixels with its mask applied."""
+        m = self.active_mask()
+        return self.image if m is None else apply_mask(self.image, m)
 
 
 class Document(QObject):
@@ -80,6 +102,21 @@ class Document(QObject):
     @property
     def layer(self):
         return self.layers[self.active]
+
+    @property
+    def target(self):
+        """What painting, fills, filters and adjustments change: the active layer's mask while it's
+        being edited, otherwise its pixels."""
+        l = self.layer
+        return l.mask if l.editing_mask else l.image
+
+    @property
+    def editing_mask(self):
+        return self.layer.editing_mask
+
+    @property
+    def target_locked(self):
+        return self.layer.locked and not self.layer.editing_mask
 
     @property
     def dirty(self):
@@ -176,12 +213,23 @@ class Document(QObject):
         for i, l in enumerate(self.layers):
             if skip_hidden and not l.visible:
                 continue
-            img = override.get(i, l.image) if override else l.image
+            img, mask = l.image, l.active_mask()
+            ov = override.get(i) if override else None
+            if isinstance(ov, tuple):           # (pixels, mask) previewed together, e.g. moving a masked layer
+                img, mask = ov[0], (ov[1] if l.mask_enabled else None)
+            elif ov is not None:                # the preview replaces whatever is being edited
+                if l.editing_mask:
+                    mask = ov if l.mask_enabled else None
+                else:
+                    img = ov
             if img is None:
                 continue
             p.setCompositionMode(BLEND_QT.get(l.blend, QPainter.CompositionMode_SourceOver))
             p.setOpacity(l.opacity)
-            p.drawImage(rect.topLeft(), img, rect)
+            if mask is not None:
+                p.drawImage(rect.topLeft(), apply_mask(img.copy(rect), mask.copy(rect)))
+            else:
+                p.drawImage(rect.topLeft(), img, rect)
         p.end()
         return target
 
@@ -276,7 +324,7 @@ class Document(QObject):
         if top.visible:
             p.setCompositionMode(BLEND_QT.get(top.blend))
             p.setOpacity(top.opacity)
-            p.drawImage(0, 0, top.image)
+            p.drawImage(0, 0, top.masked_image())
         p.end()
         below.image = img
         del self.layers[self.active]
@@ -303,11 +351,77 @@ class Document(QObject):
         self.changed.emit(QRect())
 
     def set_layer_image(self, img, rect=None, index=None):
-        """Replace a layer's pixels (call checkpoint first)."""
+        """Replace what's being edited on a layer: its mask while that's being edited, otherwise its
+        pixels (call checkpoint first)."""
         index = self.active if index is None else index
-        self.layers[index].image = img
+        l = self.layers[index]
+        if l.editing_mask:
+            l.mask = to_mask(img)
+        else:
+            l.image = img
         self.changed.emit(rect or QRect())
         self.layers_changed.emit()
+
+    # ------------------------------------------------------------ layer masks
+    def add_mask(self, from_selection=True, reveal=True):
+        """Add a mask to the active layer. With a selection (and from_selection), the selection is
+        shown and the rest hidden (or the reverse when reveal is False)."""
+        l = self.layer
+        if l.mask is not None:
+            return False
+        self.checkpoint("Add Layer Mask")
+        sel = self.selection_mask() if from_selection else None
+        if sel is not None:
+            from .imageops import gray_image
+            l.mask = gray_image(sel if reveal else 255 - sel)
+            self.selection = None
+            self._mask_cache = None
+            self.selection_changed.emit()
+        else:
+            l.mask = new_mask(self.width, self.height, reveal)
+        l.mask_enabled = True
+        l.edit_mask = True
+        self.layers_changed.emit()
+        self.changed.emit(QRect())
+        return True
+
+    def delete_mask(self, apply=False):
+        l = self.layer
+        if l.mask is None:
+            return False
+        self.checkpoint("Apply Layer Mask" if apply else "Delete Layer Mask")
+        if apply and l.mask_enabled:
+            l.image = apply_mask(l.image, l.mask)
+        l.mask = None
+        l.edit_mask = False
+        l.mask_enabled = True
+        self.layers_changed.emit()
+        self.changed.emit(QRect())
+        return True
+
+    def set_mask_enabled(self, on, index=None):
+        index = self.active if index is None else index
+        if self.layers[index].mask is not None:
+            self.set_layer_props(index, "Enable Layer Mask" if on else "Disable Layer Mask", mask_enabled=on)
+            self.end_prop_edit()
+
+    def set_edit_mask(self, on, index=None):
+        """Choose whether the layer's mask or its pixels are edited (not an undo step, as in Photoshop)."""
+        index = self.active if index is None else index
+        l = self.layers[index]
+        on = bool(on and l.mask is not None)
+        if index != self.active or l.edit_mask != on:
+            self.active = index
+            l.edit_mask = on
+            self.layers_changed.emit()
+
+    def selection_from_mask(self):
+        l = self.layer
+        if l.mask is None:
+            return
+        from .imageops import mask_values
+        m = mask_values(l.mask) >= 128
+        self.set_selection(mask_to_path(m) if m.any() else None, "Load Mask as Selection")
 
     # ------------------------------------------------------------ selection
     def has_selection(self):
@@ -365,10 +479,12 @@ class Document(QObject):
         return self.selection.boundingRect().toAlignedRect().intersected(self.rect)
 
     # ------------------------------------------------------------ whole-image transforms
-    def _transform_all(self, label, w, h, fn, sel_fn=None):
+    def _transform_all(self, label, w, h, fn, sel_fn=None, mask_fn=None):
         self.checkpoint(label)
         for l in self.layers:
             l.image = fn(l.image)
+            if l.mask is not None:
+                l.mask = (mask_fn or fn)(l.mask)
         self.width, self.height = w, h
         if self.selection is not None:
             self.selection = sel_fn(self.selection) if sel_fn else None
@@ -389,13 +505,13 @@ class Document(QObject):
         """ax, ay: anchor 0..1 (0.5, 0.5 = centre)."""
         dx, dy = round((w - self.width) * ax), round((h - self.height) * ay)
 
-        def fn(im):
-            out = new_image(w, h)
+        def fn(im, mask=False):
+            out = new_mask(w, h) if mask else new_image(w, h)   # new canvas area isn't hidden by masks
             p = QPainter(out)
             p.drawImage(dx, dy, im)
             p.end()
             return out
-        self._transform_all("Canvas Size", w, h, fn, lambda p: p.translated(dx, dy))
+        self._transform_all("Canvas Size", w, h, fn, lambda p: p.translated(dx, dy), lambda im: fn(im, True))
         if fill is not None:
             bg = self.layers[0]
             out = new_image(w, h, fill)
@@ -444,7 +560,9 @@ class Document(QObject):
     def transform_layer(self, transform, label="Transform", smooth=True):
         """Apply a QTransform (document coordinates) to the active layer, or to the selected pixels."""
         self.checkpoint(label)
-        src = self.layer.image
+        l = self.layer
+        carry_mask = l.mask is not None and not l.editing_mask and self.selection is None
+        src = self.target
         mask = self.selection
         out = QImage(src)
         p = QPainter(out)
@@ -465,11 +583,20 @@ class Document(QObject):
             p.setCompositionMode(QPainter.CompositionMode_Source)
             p.fillRect(self.rect, Qt.transparent)
             p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+        if l.editing_mask and mask is None:
+            p.setCompositionMode(QPainter.CompositionMode_Source)
+            p.fillRect(self.rect, Qt.white)       # mask area the transform uncovers keeps showing the layer
+            p.setCompositionMode(QPainter.CompositionMode_SourceOver)
         p.setRenderHint(QPainter.SmoothPixmapTransform, smooth)
         p.setTransform(transform)
         p.drawImage(0, 0, piece)
         p.end()
-        self.layer.image = out
+        if l.editing_mask:
+            l.mask = to_mask(out)
+        else:
+            l.image = out
+        if carry_mask:
+            l.mask = transform_mask(l.mask, transform, smooth)
         if mask is not None:
             self.selection = transform.map(mask)
             self._mask_cache = None
@@ -536,3 +663,33 @@ def mask_to_path(mask):
 
 def rect_path(rect):
     return _rect_path(rect)
+
+
+def to_mask(img):
+    """Any image -> an opaque greyscale mask (colours become their brightness; transparency = black)."""
+    from .imageops import gray_image, mask_values
+    return gray_image(mask_values(img))
+
+
+def apply_mask(img, mask):
+    """A copy of `img` (layer format) with `mask` (same size) multiplied into its alpha."""
+    from .imageops import mask_values
+    m = np.ascontiguousarray(mask_values(mask))
+    h, w = m.shape
+    alpha = QImage(m.data, w, h, w, QImage.Format_Alpha8)
+    out = img.convertToFormat(LAYER_FORMAT).copy()
+    p = QPainter(out)
+    p.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+    p.drawImage(0, 0, alpha)
+    p.end()
+    return out
+
+
+def transform_mask(mask, transform, smooth=True):
+    out = new_mask(mask.width(), mask.height())
+    p = QPainter(out)
+    p.setRenderHint(QPainter.SmoothPixmapTransform, smooth)
+    p.setTransform(transform)
+    p.drawImage(0, 0, mask)
+    p.end()
+    return out
