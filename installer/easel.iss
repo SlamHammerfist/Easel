@@ -6,6 +6,9 @@
 #ifndef AppVersion
   #define AppVersion "0.0.0"  ; normally passed in by build.ps1 from easel\__init__.py
 #endif
+#ifndef InstallerBuild
+  #define InstallerBuild "0"  ; 4th part of the setup's file version; build.ps1 bumps it to re-roll Smart App Control
+#endif
 #define AppUserModelID "Easel.Image.1"
 #define Launcher "{app}\runtime\pythonw.exe"
 #define LaunchArgs '-E -s ""{app}\app\easel_main.py""'
@@ -20,7 +23,7 @@ AppPublisher={#AppName}
 AppPublisherURL=https://github.com/SlamHammerfist/Easel
 AppUpdatesURL=https://github.com/SlamHammerfist/Easel/releases
 LicenseFile=..\LICENSE
-VersionInfoVersion={#AppVersion}
+VersionInfoVersion={#AppVersion}.{#InstallerBuild}
 VersionInfoDescription={#AppName} image editor
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
