@@ -854,6 +854,12 @@ class MainWindow(QMainWindow):
             hint("Drag a box (Shift for a square), then press Enter or double-click.")
         elif tool == "move":
             check("Show Transform Controls", o.show_controls, lambda v: o.set(show_controls=v))
+            lock = QCheckBox("Keep proportions")
+            lock.setToolTip("Transform handles resize width and height together, from corners and edges.\n"
+                            "Hold Shift while dragging to do the opposite. Also used by Free Transform (Ctrl+T).")
+            lock.setChecked(o.keep_aspect)
+            lock.toggled.connect(lambda on: o.set(keep_aspect=on))
+            bar.addWidget(lock)
             bar.addSeparator()
             hint("Drag to move the layer or the selected pixels; drag a handle to transform. Arrows nudge.")
         elif tool == "eyedropper":

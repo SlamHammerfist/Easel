@@ -144,6 +144,10 @@ check(near(q[0], QPointF(0, 0)) and near(q[2], QPointF(100, 100)), f"bottom edge
 
 win.set_tool("move")
 check(win.opts.show_controls, "controls still on")
+mlock = [c for c in win.opts_bar.findChildren(QCheckBox) if c.text() == "Keep proportions"]
+check(mlock and not mlock[0].isChecked(), "lock on the Move tool bar, off")
+mlock[0].setChecked(True)
+check(win.opts.keep_aspect, "ticking it on the Move bar sets the lock")
 r = v._controls_rect()
 w0, h0 = r.width(), r.height()
 win.opts.set(keep_aspect=True)
