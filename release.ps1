@@ -1,7 +1,9 @@
 # Publishes a GitHub release for the version in easel\__init__.py.
 # Usage:  .\release.ps1            (notes from release-notes\<version>.md)
 #         .\release.ps1 -Draft     (create the release as a draft to review first)
-param([switch]$Draft)
+#         .\release.ps1 -NoSacCheck (skip the Smart App Control test of the installer; in-app updates
+#                                    don't use the installer, but new installs on SAC PCs may be blocked)
+param([switch]$Draft, [switch]$NoSacCheck)
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
@@ -12,7 +14,8 @@ if (git status --porcelain) { throw "Commit (or stash) your changes before relea
 if (git tag -l $tag) { throw "$tag already exists. Bump APP_VERSION in easel\__init__.py first." }
 if (-not (Test-Path $notes)) { throw "Write the release notes in $notes first." }
 
-powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Installer
+$buildArgs = @("-Installer"); if ($NoSacCheck) { $buildArgs += "-NoSacCheck" }
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 @buildArgs
 if ($LASTEXITCODE -ne 0) { throw "Build failed" }
 
 $exe = "dist\Easel-Setup-$version.exe"

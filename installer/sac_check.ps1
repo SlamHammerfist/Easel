@@ -29,9 +29,11 @@ function Test-InstallerAllowed([string]$exe, [int]$waitSeconds = 8) {
         $blocked = Get-WinEvent -LogName 'Microsoft-Windows-CodeIntegrity/Operational' -MaxEvents 20 -ErrorAction SilentlyContinue |
             Where-Object { $_.TimeCreated -ge $t0 -and $_.Id -eq 3077 -and $_.Message -like "*$name*" }
         if ($blocked) { $verdict = "blocked"; break }
-        # the setup's own window (install-mode question or wizard) means it got past Smart App Control;
-        # it belongs to the extracted "<name>.tmp" process, not the outer exe
-        $win = Get-Process -Name "$name*" -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle }
+        # The wizard (or its install-mode question) means both parts got past Smart App Control. It belongs to
+        # the extracted "<name>.tmp" process. Any window of the outer exe doesn't count: when the .tmp is
+        # blocked, the outer exe shows its own "Unable to execute file" error box.
+        $win = Get-Process -Name "$name.tmp" -ErrorAction SilentlyContinue |
+            Where-Object { $_.MainWindowTitle -and $_.MainWindowTitle -notmatch 'error' }
         if ($win) { $verdict = "allowed"; break }
     }
     # close both the outer exe and its .tmp wizard, so no half-started setup is left on screen
