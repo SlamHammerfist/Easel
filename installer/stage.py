@@ -39,6 +39,9 @@ PYSIDE_PLUGINS = {
                      "qwbmp.dll"],
 }
 APP_FILES = ["easel_main.py", "easel.ico", "LICENSE", "THIRD-PARTY-NOTICES.md"]
+# Bump when the bundled runtime changes in a way the version numbers don't show. In-place update
+# packages only install onto an identical runtime; otherwise the updater falls back to the full installer.
+RUNTIME_REV = "1"
 
 
 def copytree(src, dst, skip_dirs=(), skip_files=()):
@@ -90,10 +93,47 @@ def main():
     for f in APP_FILES:
         if os.path.exists(os.path.join(ROOT, f)):
             shutil.copy2(os.path.join(ROOT, f), app)
+    with open(os.path.join(rt, "RUNTIME_REV"), "w") as f:
+        f.write(RUNTIME_REV)
     # Precompile: Program Files isn't writable for normal users, so Python couldn't cache .pyc files there.
     compileall.compile_dir(OUT, quiet=1, workers=0)
     total = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(OUT) for f in fs)
     print(f"Staged {OUT}  ({total / 1024 / 1024:.0f} MB)")
+    make_update_package(app)
+
+
+def make_update_package(app):
+    """Builds dist/Easel-Update-<v>.zip (the app folder) and dist/update.json describing it."""
+    import hashlib
+    import json
+    import platform
+    import re
+    import zipfile
+    import numpy
+    import PySide6
+    sys.path.insert(0, ROOT)
+    from easel.updater import runtime_id
+    version = re.search(r'APP_VERSION = "([^"]+)"',
+                        open(os.path.join(ROOT, "easel", "__init__.py"), encoding="utf-8").read()).group(1)
+    runtime = runtime_id(platform.python_version(), PySide6.__version__, numpy.__version__, RUNTIME_REV)
+    dist = os.path.dirname(OUT)
+    for old in os.listdir(dist):
+        if old.startswith("Easel-Update-") and old.endswith(".zip"):
+            os.remove(os.path.join(dist, old))
+    zpath = os.path.join(dist, f"Easel-Update-{version}.zip")
+    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
+        for d, _, names in os.walk(app):
+            for f in sorted(names):
+                full = os.path.join(d, f)
+                z.write(full, "app/" + os.path.relpath(full, app).replace(os.sep, "/"))
+    h = hashlib.sha256()
+    with open(zpath, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    with open(os.path.join(dist, "update.json"), "w", encoding="utf-8") as f:
+        json.dump({"version": version, "runtime": runtime, "zip": os.path.basename(zpath),
+                   "sha256": h.hexdigest()}, f, indent=2)
+    print(f"Update package: {os.path.getsize(zpath) / 1024:.0f} KB for runtime {runtime}")
 
 
 if __name__ == "__main__":

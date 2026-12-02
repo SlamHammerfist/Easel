@@ -17,6 +17,8 @@ AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
 AppPublisher={#AppName}
+AppPublisherURL=https://github.com/SlamHammerfist/Easel
+AppUpdatesURL=https://github.com/SlamHammerfist/Easel/releases
 LicenseFile=..\LICENSE
 VersionInfoVersion={#AppVersion}
 VersionInfoDescription={#AppName} image editor
@@ -47,7 +49,10 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Name: "openwith"; Description: "Add Easel to the ""Open with"" menu for images (PNG, JPEG, WebP, BMP, GIF, TIFF, ORA)"; GroupDescription: "File types:"
 
 [UninstallDelete]
+; in-place updates may add files the installer never logged; remove the whole app folder
 Type: filesandordirs; Name: "{app}\app"
+Type: filesandordirs; Name: "{app}\app.new"
+Type: filesandordirs; Name: "{app}\app.old"
 
 [Files]
 Source: "..\dist\EaselApp\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -77,3 +82,5 @@ Root: HKA; Subkey: "Software\Classes\.ora\OpenWithProgids"; ValueType: string; V
 
 [Run]
 Filename: "{#Launcher}"; Parameters: "{#LaunchArgs}"; WorkingDir: "{app}\app"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+; after an in-app (silent) update, start Easel again - as the user, not elevated
+Filename: "{#Launcher}"; Parameters: "{#LaunchArgs}"; WorkingDir: "{app}\app"; Flags: nowait runasoriginaluser; Check: WizardSilent

@@ -1,6 +1,7 @@
 """Easel main window."""
 import os
 import sys
+import time
 
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSettings, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import (
@@ -17,10 +18,12 @@ from . import dialogs as dlg
 from . import fileio
 from . import imageops as ops
 from . import theme
+from .log import log, log_dir
 from .canvas import PAINT_TOOLS, SHAPE_TOOLS, CanvasView, ToolOptions
 from .chrome import FloatPanel, ToolGroupButton, icon_file
 from .document import Document, mask_to_path, new_image, rect_path
 from .icons import app_icon, icon
+from .updater import UpdateChecker, current_version, install_root, launch_app_update, launch_installer
 from .panels import ColorPanel, HistoryPanel, LayersPanel
 
 TOOLS = {
@@ -183,6 +186,20 @@ class MainWindow(QMainWindow):
             self.restoreGeometry(geo)
         else:
             self.resize(1440, 900)
+        self._updating = False
+        self.updater = UpdateChecker(self)
+        self.updater.found.connect(self._update_found)
+        self.updater.up_to_date.connect(self._update_none)
+        self.updater.failed.connect(self._update_failed)
+        self.updater.progress.connect(self._update_progress)
+        self.updater.downloaded.connect(self._update_downloaded)
+        self.updater.download_failed.connect(self._update_download_failed)
+        self._manual_update_check = False
+        QTimer.singleShot(5000, self._auto_update_check)
+        self._update_timer = QTimer(self)  # keep checking while Easel stays open
+        self._update_timer.setInterval(int(os.environ.get("EASEL_UPDATE_PERIOD_SECS", str(6 * 3600))) * 1000)
+        self._update_timer.timeout.connect(self._auto_update_check)
+        self._update_timer.start()
 
     # ------------------------------------------------------------ helpers
     @property
@@ -408,7 +425,16 @@ class MainWindow(QMainWindow):
         th.addActions(list(self.theme_actions.values()))
         v.addAction(self.act_fullscreen)
         h = m.addMenu("&Help")
-        h.addActions([self.act_shortcuts, self.act_about])
+        h.addAction(self.act_shortcuts)
+        h.addSeparator()
+        h.addAction("Check for &Updates…", lambda: self.check_for_updates(manual=True))
+        self.act_auto_update = h.addAction("Check for Updates Automatically")
+        self.act_auto_update.setCheckable(True)
+        self.act_auto_update.setChecked(self.settings.value("auto_update", True, bool))
+        self.act_auto_update.toggled.connect(lambda on: self.settings.setValue("auto_update", on))
+        h.addAction("Open &Log Folder", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(log_dir())))
+        h.addSeparator()
+        h.addAction(self.act_about)
 
     def _build_ui(self):
         # ---- slim top bar
@@ -1143,6 +1169,10 @@ class MainWindow(QMainWindow):
         return True
 
     def closeEvent(self, e):
+        if self._updating:  # unsaved work was already saved or discarded before the update started
+            self.settings.setValue("geometry", self.saveGeometry())
+            e.accept()
+            return
         if not self.close_all():
             e.ignore()
             return
@@ -1560,6 +1590,117 @@ class MainWindow(QMainWindow):
         box.setTextFormat(Qt.RichText)
         box.setText(html)
         box.exec()
+
+    # ------------------------------------------------------------ updates
+    UPDATE_REMIND_GAP = 12 * 3600  # automatic "update available" window: once per version every 12 hours
+
+    def check_for_updates(self, manual=True):
+        self._manual_update_check = manual
+        if manual:
+            self.hint("Checking for updates…")
+        self.updater.check()
+
+    def _auto_update_check(self):
+        """Runs at every start-up and every few hours while open. The first request reads the latest
+        release's update.json, which has no rate limit; the GitHub API is used only when there's an update."""
+        if not self.settings.value("auto_update", True, bool):
+            return
+        self.check_for_updates(manual=False)
+
+    def _update_found(self, info):
+        self.settings.setValue("last_update_check", time.time())  # failed checks don't count
+        log(f"Update check: {info.version} available ({'manual' if self._manual_update_check else 'automatic'})")
+        self.hint(f"{APP_NAME} {info.version} is available. Use Help > Check for Updates to install it.")
+        if not self._manual_update_check:
+            if self.settings.value("skip_version", "") == info.version:
+                return
+            # don't pop the window up on every start after "Remind Me Later"
+            last_v = self.settings.value("reminded_version", "")
+            last_t = float(self.settings.value("reminded_at", 0) or 0)
+            if last_v == info.version and time.time() - last_t < self.UPDATE_REMIND_GAP:
+                return
+            self.settings.setValue("reminded_version", info.version)
+            self.settings.setValue("reminded_at", time.time())
+        d = dlg.UpdateDialog(info, current_version(), can_install=install_root() is not None, parent=self)
+        d.exec()
+        if d.choice == "skip":
+            self.settings.setValue("skip_version", info.version)
+        elif d.choice == "install":
+            self._start_update_download(info)
+        elif d.choice == "page" and info.page_url:
+            QDesktopServices.openUrl(QUrl(info.page_url))
+
+    def _update_none(self, latest):
+        self.settings.setValue("last_update_check", time.time())
+        log(f"Update check: up to date ({current_version()})")
+        if self._manual_update_check:
+            self.hint(f"{APP_NAME} is up to date.")
+            QMessageBox.information(self, APP_NAME, f"You're up to date.\n\n{APP_NAME} {current_version()} "
+                                                    f"is the latest version.")
+
+    def _update_failed(self, msg):
+        log(f"Update check failed: {msg}")
+        if self._manual_update_check:
+            self.hint("Couldn't check for updates.")
+            QMessageBox.warning(self, APP_NAME, f"Couldn't check for updates.\n\n{msg}")
+
+    def _start_update_download(self, info):
+        from PySide6.QtWidgets import QProgressDialog
+        self._update_info = info
+        pd = QProgressDialog(f"Downloading {APP_NAME} {info.version}…", "Cancel", 0, 1000, self)
+        pd.setWindowTitle(APP_NAME)
+        pd.setWindowModality(Qt.WindowModal)
+        pd.setMinimumDuration(0)
+        pd.setAutoClose(False)
+        pd.setAutoReset(False)
+        pd.canceled.connect(self.updater.cancel)
+        pd.setValue(0)
+        self._update_progress_dlg = pd
+        self.updater.download(info)
+
+    def _update_progress(self, done, total):
+        pd = getattr(self, "_update_progress_dlg", None)
+        if pd is not None and total:
+            pd.setValue(int(done * 1000 / total))
+            pd.setLabelText(f"Downloading {APP_NAME} {self._update_info.version}…  "
+                            f"{done / 1048576:.1f} of {total / 1048576:.1f} MB")
+
+    def _close_update_progress(self):
+        pd = getattr(self, "_update_progress_dlg", None)
+        if pd is not None:
+            pd.canceled.disconnect()
+            pd.close()
+            pd.deleteLater()
+        self._update_progress_dlg = None
+
+    def _update_download_failed(self, msg):
+        self._close_update_progress()
+        if msg:
+            log(f"Update download failed: {msg}")
+            QMessageBox.warning(self, APP_NAME, f"The update couldn't be downloaded.\n\n{msg}")
+
+    def _update_downloaded(self, result):
+        self._close_update_progress()
+        # save (or deliberately discard) unsaved work before Easel closes for the update
+        for i in range(self.tabs.count()):
+            v = self.tabs.widget(i)
+            if v.doc.dirty and not self._confirm_close(v):
+                QMessageBox.information(self, APP_NAME, "Update postponed. Use Help > Check for Updates "
+                                                        "when you're ready.")
+                return
+        kind, path, sha, version = result
+        try:
+            if kind == "package":
+                launch_app_update(path, sha, install_root(), version)
+            else:
+                launch_installer(path, install_root())
+        except Exception as e:
+            log(f"Couldn't start the update: {e}")
+            QMessageBox.critical(self, APP_NAME, f"Couldn't start the update:\n\n{e}")
+            return
+        log(f"Installing {version} ({kind})")
+        self._updating = True
+        self.close()
 
     def about(self):
         QMessageBox.about(self, f"About {APP_NAME}",

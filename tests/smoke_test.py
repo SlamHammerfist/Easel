@@ -22,6 +22,7 @@ ERRORS = []
 sys.excepthook = lambda *a: (ERRORS.append(a), sys.__excepthook__(*a))
 win = MainWindow()
 win.resize(1400, 900)
+win.settings.setValue("auto_update", False)  # no network in tests
 win.show()
 app.processEvents()
 

@@ -3,6 +3,34 @@
 Edit photos and make images without Photoshop. Free and open source (AGPL-3.0). A sibling of Folio,
 with the same look: a slim top bar with all menus behind ☰, a floating tool palette, and light / dark themes.
 
+## Download
+
+Get **`Easel-Setup-<version>.exe`** from the [latest release](https://github.com/SlamHammerfist/Easel/releases/latest)
+and run it. It installs for your user without admin rights (or for all users if you choose), adds a
+Start Menu entry, an optional desktop shortcut, "Open with" entries for common image types, and an
+uninstaller under *Settings → Apps*.
+
+> **Windows may warn about the installer.** It isn't code-signed, so SmartScreen can show "Windows
+> protected your PC" (choose *More info → Run anyway*), and PCs with **Smart App Control** turned on may
+> block it outright. Once Easel is installed, updates don't need a new installer (see below), so this
+> only affects the first install.
+
+## Updates
+
+Easel checks GitHub for a new release when it starts and every 6 hours while it's open (turn it off under
+*☰ → Help → Check for Updates Automatically*, or check any time with *☰ → Help → Check for Updates*).
+The check reads the latest release's small `update.json` download, which isn't subject to GitHub's limit
+on anonymous API requests; the API is used only to fetch release notes when there is an update. When one
+is available it shows the release notes and offers **Download and Install**, **Remind Me Later** or
+**Skip This Version**.
+
+Normal updates are small (a few hundred KB): Easel downloads a package with only its own code, verifies
+its SHA-256 against the published value, then closes and lets its update helper swap in the new code and
+restart Easel. The helper runs on Easel's own signed Python, so no new program has to be started, and
+Windows asks for administrator approval only when Easel is installed in Program Files. Releases that
+change the bundled runtime (Python, Qt or NumPy) fall back to the full, checksum-verified installer.
+Update checks are logged (*☰ → Help → Open Log Folder*).
+
 ## Features
 
 **Documents**
@@ -57,8 +85,22 @@ This stages `dist\EaselApp` (the signed Python runtime, Qt, NumPy and Easel) and
 `dist\Easel-Setup-<version>.exe` with Inno Setup 6 (`winget install JRSoftware.InnoSetup`). As with Folio,
 Easel is launched by the signed `pythonw.exe`, so Smart App Control doesn't block it.
 
+Staging also writes `dist\Easel-Update-<version>.zip` and `dist\update.json` for in-app updates.
+
+## Release
+
+1. Bump `APP_VERSION` in `easel\__init__.py` and write `release-notes\<version>.md`.
+2. Commit, then run `.\release.ps1` (or `.\release.ps1 -Draft` to review the release on GitHub first).
+
+It builds the installer, writes its `.sha256`, tags `v<version>`, pushes, and creates the GitHub release with
+the installer, its checksum, the update package and `update.json`. If a release changes the bundled runtime
+in a way the Python / Qt / NumPy versions don't show, bump `RUNTIME_REV` in `installer\stage.py` so
+existing installs take the full installer instead.
+
 ## Tests
 
 ```powershell
-.\.venv\Scripts\python tests\smoke_test.py
+.\.venv\Scripts\python tests\smoke_test.py         # the editor
+.\.venv\Scripts\python tests\updater_test.py       # update checks and downloads, against a local fake GitHub
+.\.venv\Scripts\python tests\update_apply_test.py  # the real update helper on a copy of dist\EaselApp
 ```

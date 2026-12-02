@@ -368,3 +368,48 @@ class TransformDialog(QDialog):
     def values(self):
         return {"sx": self.sx.value() / 100, "sy": self.sy.value() / 100, "angle": self.angle.value(),
                 "dx": self.dx.value(), "dy": self.dy.value(), "smooth": self.smooth.isChecked()}
+
+
+class UpdateDialog(QDialog):
+    """'A new version is available' with release notes. Sets self.choice to
+    'install', 'page', 'skip' or 'later'."""
+
+    def __init__(self, info, current, can_install=True, parent=None):
+        super().__init__(parent)
+        from PySide6.QtWidgets import QTextBrowser
+        from . import theme
+        self.setWindowTitle("Update available")
+        self.resize(560, 420)
+        self.choice = "later"
+        lay = QVBoxLayout(self)
+        head = QLabel(f"<b style='font-size:15px'>Easel {info.version} is available</b>"
+                      f"<br><span style='color:{theme.current['subtext']}'>You have version {current}.</span>")
+        lay.addWidget(head)
+        notes = QTextBrowser()
+        notes.setOpenExternalLinks(True)
+        notes.setMarkdown(info.notes.strip() or "_No release notes._")
+        lay.addWidget(QLabel("What's new:"))
+        lay.addWidget(notes, 1)
+        if not can_install:
+            hint = QLabel("This copy of Easel isn't running from an installation, so the update can't be "
+                          "installed automatically. Open the download page to get it.")
+            hint.setWordWrap(True)
+            hint.setStyleSheet(f"color:{theme.current['muted']}")
+            lay.addWidget(hint)
+        row = QHBoxLayout()
+        skip = QPushButton("Skip This Version")
+        later = QPushButton("Remind Me Later")
+        main = QPushButton("Download and Install" if can_install else "Open Download Page")
+        main.setDefault(True)
+        row.addWidget(skip)
+        row.addStretch()
+        row.addWidget(later)
+        row.addWidget(main)
+        lay.addLayout(row)
+        skip.clicked.connect(lambda: self._done("skip"))
+        later.clicked.connect(lambda: self._done("later"))
+        main.clicked.connect(lambda: self._done("install" if can_install else "page"))
+
+    def _done(self, choice):
+        self.choice = choice
+        self.accept()
