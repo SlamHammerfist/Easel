@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
 from PySide6.QtGui import QImage, QImageReader, QPainter
 
-from .document import BLEND_ORA, ORA_BLEND, Document, Layer, new_image, new_mask
+from .document import BLEND_ORA, ORA_BLEND, PASS, Document, Layer, new_group, new_image, new_mask
 from . import adjustments as adjlib
 from . import fx as fxlib
 from . import text as textlib
@@ -73,6 +73,7 @@ MASK_ATTR, MASK_ON_ATTR = f"{{{EASEL_NS}}}mask", f"{{{EASEL_NS}}}mask-enabled"
 TEXT_ATTR = f"{{{EASEL_NS}}}text"     # a text layer's settings as JSON (other programs see its pixels)
 FX_ATTR = f"{{{EASEL_NS}}}effects"   # the layer style as JSON (other programs show the layer without it)
 ADJ_ATTR = f"{{{EASEL_NS}}}adjustment"  # an adjustment layer's kind and settings (elsewhere: an empty layer)
+COLLAPSED_ATTR = f"{{{EASEL_NS}}}collapsed"  # a group folded away in the Layers panel
 
 def _png_bytes(img):
     ba = QByteArray()
@@ -89,7 +90,18 @@ def save_ora(doc, path):
     stack = ET.SubElement(root, "stack")
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr(zipfile.ZipInfo("mimetype"), "image/openraster", compress_type=zipfile.ZIP_STORED)
+        parents = {None: stack}       # group uid -> its <stack>
         for i, l in enumerate(reversed(doc.layers)):  # ORA lists the top layer first
+            stack = parents.get(l.parent, parents[None])
+            if l.is_group:
+                attrs = {"name": l.name, "x": "0", "y": "0", "opacity": f"{l.opacity:.3f}",
+                         "visibility": "visible" if l.visible else "hidden",
+                         "composite-op": "svg:src-over" if l.blend == PASS else BLEND_ORA.get(l.blend, "svg:src-over"),
+                         "isolation": "auto" if l.blend == PASS else "isolate"}
+                if l.collapsed:
+                    attrs[COLLAPSED_ATTR] = "true"
+                parents[l.uid] = ET.SubElement(stack, "stack", attrs)
+                continue
             src = f"data/layer{i}.png"
             z.writestr(src, _png_bytes(l.image), compress_type=zipfile.ZIP_STORED)
             attrs = {"name": l.name, "src": src, "x": "0", "y": "0", "opacity": f"{l.opacity:.3f}",
@@ -125,12 +137,21 @@ def load_ora(path):
         doc = Document(w, h, None)
         layers = []
 
-        def walk(stack, hidden=False, group_opacity=1.0):
-            for el in stack:
-                vis = el.get("visibility", "visible") != "hidden" and not hidden
-                op = float(el.get("opacity", "1")) * group_opacity
-                if el.tag == "stack":      # groups are flattened into their layers
-                    walk(el, not vis, op)
+        def walk(stack, parent=None):
+            for el in stack:               # top first
+                vis = el.get("visibility", "visible") != "hidden"
+                op = float(el.get("opacity", "1"))
+                if el.tag == "stack":      # a group: it comes before (above) its layers
+                    g = new_group(el.get("name") or "Group")
+                    g.parent, g.visible, g.opacity = parent, vis, max(0.0, min(1.0, op))
+                    mode = el.get("composite-op", "svg:src-over")
+                    if mode == "svg:src-over" and el.get("isolation", "auto") != "isolate":
+                        g.blend = PASS
+                    else:
+                        g.blend = ORA_BLEND.get(mode, "normal")
+                    g.collapsed = el.get(COLLAPSED_ATTR) == "true"
+                    layers.append(g)
+                    walk(el, g.uid)
                 elif el.tag == "layer":
                     src = el.get("src")
                     img = QImage()
@@ -143,7 +164,7 @@ def load_ora(path):
                         p.end()
                     layer = Layer(el.get("name") or "Layer", canvas, vis, max(0.0, min(1.0, op)),
                                   ORA_BLEND.get(el.get("composite-op", "svg:src-over"), "normal"),
-                                  el.get("alpha-preserve") == "true")
+                                  el.get("alpha-preserve") == "true", parent=parent)
                     msrc = el.get(MASK_ATTR)
                     if msrc and msrc in z.namelist():
                         m = QImage()
@@ -181,8 +202,8 @@ def load_ora(path):
                     layers.append(layer)
         top = root.find("stack")
         walk(top if top is not None else [])
-    if not layers:
-        layers = [Layer("Background", new_image(w, h))]
+    if not any(not l.is_group for l in layers):
+        layers.append(Layer("Background", new_image(w, h)))
     doc.layers = list(reversed(layers))
     doc.active = len(doc.layers) - 1
     return doc

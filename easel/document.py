@@ -1,4 +1,6 @@
-"""The image document: a stack of raster layers, a selection, and undo history."""
+"""The image document: a stack of raster layers (and groups of them), a selection, and undo history."""
+import itertools
+
 import numpy as np
 from PySide6.QtCore import QObject, QPoint, QPointF, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import QBitmap, QColor, QImage, QPainter, QPainterPath, QRegion, QTransform
@@ -29,6 +31,8 @@ BLEND_ORA = {k: o for k, _, _, o in BLEND_MODES}
 ORA_BLEND = {o: k for k, _, _, o in BLEND_MODES}
 
 HISTORY_LIMIT = 60
+PASS = "pass"         # a group's default blend: its layers blend straight into what's below, as if ungrouped
+_uids = itertools.count(1)
 
 
 def new_image(w, h, fill=None):
@@ -44,7 +48,12 @@ def new_mask(w, h, reveal=True):
 
 class Layer:
     def __init__(self, name, image, visible=True, opacity=1.0, blend="normal", locked=False,
-                 mask=None, mask_enabled=True, edit_mask=False, text=None, effects=None, adjust=None):
+                 mask=None, mask_enabled=True, edit_mask=False, text=None, effects=None, adjust=None,
+                 is_group=False, parent=None, uid=None, collapsed=False):
+        self.uid = uid if uid is not None else next(_uids)   # stays the same through undo, so groups can point at it
+        self.parent = parent              # uid of the group this layer is in, or None at the top level
+        self.is_group = is_group          # a group: its layers are the ones directly below it whose parent it is
+        self.collapsed = collapsed        # a group's layers are folded away in the Layers panel
         self.name = name
         self.image = image
         self.visible = visible
@@ -65,7 +74,7 @@ class Layer:
         l = Layer(self.name, QImage(self.image), self.visible, self.opacity, self.blend, self.locked,
                      QImage(self.mask) if self.mask is not None else None, self.mask_enabled, self.edit_mask,
                      textlib.copy_info(self.text), fxlib.copy_effects(self.effects),
-                     adjlib.copy_adjust(self.adjust))
+                     adjlib.copy_adjust(self.adjust), self.is_group, self.parent, self.uid, self.collapsed)
         l._fx_cache = self._fx_cache      # still valid while the pixels, mask and style match its key
         l._adj_cache = self._adj_cache
         return l
@@ -82,8 +91,9 @@ class Layer:
     def state_key(self):
         """Everything about the layer that changes how the image looks."""
         m = self.mask
-        return (self.image.cacheKey(), m.cacheKey() if m is not None else None, self.mask_enabled, self.visible,
-                self.opacity, self.blend, fxlib.to_json(self.effects) if self.effects else None,
+        return (self.uid, self.parent, self.is_group, self.image.cacheKey(), m.cacheKey() if m is not None else None,
+                self.mask_enabled, self.visible, self.opacity, self.blend,
+                fxlib.to_json(self.effects) if self.effects else None,
                 adjlib.to_json(self.adjust) if self.adjust else None)
 
     def active_mask(self):
@@ -96,7 +106,7 @@ class Layer:
 
     @property
     def has_effects(self):
-        return fxlib.active(self.effects) and self.adjust is None
+        return fxlib.active(self.effects) and self.adjust is None and not self.is_group
 
     def styled_image(self, img=None, mask=None, rect=None):
         """The layer as it's drawn: its pixels, masked, with its effects. With `img` / `mask` (a live
@@ -114,6 +124,11 @@ class Layer:
         if self._fx_cache is None or self._fx_cache[0] != key:
             self._fx_cache = (key, render_effects(img, mask, self.effects, size))
         return self._fx_cache[1], size
+
+
+def new_group(name="Group"):
+    """A layer group. It has no pixels of its own (a 1 x 1 placeholder image)."""
+    return Layer(name, new_image(1, 1), blend=PASS, is_group=True)
 
 
 class Document(QObject):
@@ -164,6 +179,53 @@ class Document(QObject):
     @property
     def target_locked(self):
         return self.layer.locked and not self.layer.editing_mask
+
+    # ------------------------------------------------------------ groups: structure
+    # The list stays flat (bottom layer first). A group sits above its layers, which are the items
+    # directly below it whose `parent` (or an ancestor's) is the group, so each group is one contiguous block.
+    def has_groups(self):
+        return any(l.is_group for l in self.layers)
+
+    def _by_uid(self):
+        return {l.uid: l for l in self.layers}
+
+    def index_of(self, uid):
+        for i, l in enumerate(self.layers):
+            if l.uid == uid:
+                return i
+        return None
+
+    def ancestors(self, i):
+        """The groups layer i is in, innermost first."""
+        by, out, l = self._by_uid(), [], self.layers[i]
+        while l.parent is not None and l.parent in by:
+            l = by[l.parent]
+            out.append(l)
+        return out
+
+    def depth(self, i):
+        return len(self.ancestors(i))
+
+    def is_inside(self, j, group_uid):
+        return any(g.uid == group_uid for g in self.ancestors(j))
+
+    def block_start(self, i):
+        """Index of the lowest item in item i's block (i itself, or a group's lowest layer)."""
+        l = self.layers[i]
+        s = i
+        if l.is_group:
+            while s > 0 and self.is_inside(s - 1, l.uid):
+                s -= 1
+        return s
+
+    def children(self, i):
+        """Indices of a group's own layers (not deeper ones), bottom first."""
+        uid = self.layers[i].uid
+        return [j for j in range(self.block_start(i), i) if self.layers[j].parent == uid]
+
+    def shown(self, i):
+        """Whether layer i is visible, and every group it's in too."""
+        return self.layers[i].visible and all(g.visible for g in self.ancestors(i))
 
     @property
     def dirty(self):
@@ -272,8 +334,32 @@ class Document(QObject):
                 p.drawImage(rect.topLeft(), c[1], rect)
                 start = i + 1
                 break
-        for i, l in enumerate(self.layers):
-            if i < start or (skip_hidden and not l.visible):
+        p.end()
+        top = [i for i in range(start, len(self.layers)) if self.layers[i].parent is None
+               or self.layers[i].parent not in self._by_uid()]
+        ctx = {"rect": rect, "override": override, "skip_hidden": skip_hidden, "keys": keys, "first_ov": first_ov}
+        self._draw_items(top, target, ctx)
+        return target
+
+    def _draw_items(self, indices, target, ctx):
+        """Draw layers (and groups) `indices`, bottom first, onto `target`."""
+        rect, override = ctx["rect"], ctx["override"]
+        for i in indices:
+            l = self.layers[i]
+            if ctx["skip_hidden"] and not l.visible:
+                continue
+            if l.is_group:
+                kids = self.children(i)
+                if l.blend == PASS and l.opacity >= 1:
+                    self._draw_items(kids, target, ctx)        # pass through: as if the layers weren't grouped
+                elif kids:
+                    buf = new_image(self.width, self.height)     # isolated: the group is made on its own first
+                    self._draw_items(kids, buf, dict(ctx, keys={}))
+                    p = QPainter(target)
+                    p.setCompositionMode(BLEND_QT.get(l.blend, QPainter.CompositionMode_SourceOver))
+                    p.setOpacity(l.opacity)
+                    p.drawImage(rect.topLeft(), buf, rect)
+                    p.end()
                 continue
             img, mask = l.image, l.active_mask()
             ov = override.get(i) if override else None
@@ -287,12 +373,12 @@ class Document(QObject):
             if img is None:
                 continue
             if l.adjust is not None:
-                p.end()
                 self._apply_adjustment(l, mask, rect, target)
-                if i in keys and i < first_ov and rect == self.rect:
+                keys = ctx["keys"]
+                if i in keys and i < ctx["first_ov"] and rect == self.rect:
                     l._adj_cache = (keys[i], target.copy())
-                p = QPainter(target)
                 continue
+            p = QPainter(target)
             p.setCompositionMode(BLEND_QT.get(l.blend, QPainter.CompositionMode_SourceOver))
             p.setOpacity(l.opacity)
             if l.has_effects:
@@ -306,15 +392,15 @@ class Document(QObject):
                 p.drawImage(rect.topLeft(), apply_mask(img.copy(rect), mask.copy(rect)))
             else:
                 p.drawImage(rect.topLeft(), img, rect)
-        p.end()
-        return target
+            p.end()
 
     def _adjust_keys(self, skip_hidden=True):
         """{index of an adjustment layer: a key that changes whenever it or anything below it changes}."""
         keys, below = {}, [skip_hidden, self.width, self.height]
         for i, l in enumerate(self.layers):
             below.append(l.state_key())
-            if l.adjust is not None and (l.visible or not skip_hidden):
+            # only top-level ones: inside a group, "what's below" depends on how the group is drawn
+            if l.adjust is not None and l.parent is None and (l.visible or not skip_hidden):
                 keys[i] = tuple(below)
         return keys
 
@@ -348,6 +434,13 @@ class Document(QObject):
         finally:
             self.layers = saved
 
+    def composite_group(self, i):
+        """A group's layers made into one image on their own (without the group's opacity or blend)."""
+        out = new_image(self.width, self.height)
+        ctx = {"rect": self.rect, "override": None, "skip_hidden": True, "keys": {}, "first_ov": len(self.layers)}
+        self._draw_items(self.children(i), out, ctx)
+        return out
+
     def flattened(self, background=None):
         img = self.composite()
         if background is not None:
@@ -372,10 +465,19 @@ class Document(QObject):
             self.active = i
             self.layers_changed.emit()
 
+    def _insert_point(self):
+        """(index, parent) for a new layer: above the active one, in its group; into an open group that's
+        selected, at its top."""
+        l = self.layer
+        if l.is_group and not l.collapsed:
+            return self.active, l.uid
+        return self.active + 1, l.parent
+
     def add_layer(self, name=None, image=None, index=None, label="New Layer"):
         self.checkpoint(label)
         layer = Layer(name or self._unique_name("Layer"), image if image is not None else new_image(self.width, self.height))
-        index = self.active + 1 if index is None else index
+        if index is None:
+            index, layer.parent = self._insert_point()
         self.layers.insert(index, layer)
         self.active = index
         self.layers_changed.emit()
@@ -413,26 +515,110 @@ class Document(QObject):
 
     def duplicate_layer(self):
         self.checkpoint("Duplicate Layer")
-        l = self.layer.copy()
-        l.name = f"{self.layer.name} copy"
-        self.layers.insert(self.active + 1, l)
-        self.active += 1
+        i = self.active
+        s = self.block_start(i)
+        block = [l.copy() for l in self.layers[s:i + 1]]
+        new_uid = {l.uid: next(_uids) for l in block}       # a duplicated group gets new ids all through
+        for l in block:
+            l.uid = new_uid[l.uid]
+            l.parent = new_uid.get(l.parent, l.parent)
+        block[-1].name = f"{self.layer.name} copy"
+        self.layers[i + 1:i + 1] = block
+        self.active = i + len(block)
         self.layers_changed.emit()
         self.changed.emit(QRect())
 
     def delete_layer(self):
-        if len(self.layers) <= 1:
-            return False
-        self.checkpoint("Delete Layer")
-        del self.layers[self.active]
-        self.active = max(0, self.active - 1)
+        i = self.active
+        s = self.block_start(i)
+        rest = self.layers[:s] + self.layers[i + 1:]
+        if not any(not l.is_group for l in rest):
+            return False                         # always keep at least one layer
+        self.checkpoint("Delete Group" if self.layers[i].is_group else "Delete Layer")
+        self.layers = rest
+        self.active = max(0, min(s - 1, len(rest) - 1)) if s > 0 else 0
         self.layers_changed.emit()
         self.changed.emit(QRect())
         return True
 
+    def place(self, src, anchor, where, label="Move Layer"):
+        """Move item `src` (a group with all its layers) next to item `anchor`: "above" or "below" it in the
+        same group as it, or "into" it (a group) at the top. Returns False if that's not possible."""
+        if src == anchor and where != "into" or src < 0 or anchor < 0:
+            return False
+        moving = self.layers[src]
+        target = self.layers[anchor]
+        if where == "into" and not target.is_group:
+            return False
+        if anchor == src and where == "into":
+            return False
+        if moving.is_group and (anchor == src or self.is_inside(anchor, moving.uid)):
+            return False                         # not into itself
+        s = self.block_start(src)
+        block = self.layers[s:src + 1]
+        rest = self.layers[:s] + self.layers[src + 1:]
+        a = next(k for k, l in enumerate(rest) if l is target)
+        if where == "above":
+            at, parent = a + 1, target.parent
+        elif where == "into":
+            at, parent = a, target.uid
+        else:
+            saved = self.layers
+            self.layers = rest
+            at = self.block_start(a)
+            self.layers = saved
+            parent = target.parent
+        new = rest[:at] + block + rest[at:]
+        if [l.uid for l in new] == [l.uid for l in self.layers] and moving.parent == parent:
+            return False
+        self.checkpoint(label)
+        moving.parent = parent
+        self.layers = new
+        self.active = at + len(block) - 1
+        self.layers_changed.emit()
+        self.changed.emit(QRect())
+        return True
+
+    def raise_layer(self):
+        """Move the active layer (or group) up past the next layer or group, or out of the top of its group."""
+        i = self.active
+        if i + 1 >= len(self.layers):
+            return False
+        above = self.layers[i + 1]
+        if above.uid == self.layer.parent:               # the top of its group: step out above it
+            return self.place(i, i + 1, "above")
+        # i + 1 is the bottom of the next block up (a layer, or the lowest layer of a group)
+        j = i + 1
+        while self.layers[j].parent != self.layer.parent:
+            j = self.index_of(self.layers[j].parent)
+        return self.place(i, j, "above")
+
+    def lower_layer(self):
+        """Move the active layer (or group) down past the next layer or group, or out of the bottom of its group."""
+        i = self.active
+        s = self.block_start(i)
+        if s == 0:
+            if self.layer.parent is not None:            # the bottom of a group at the bottom of the image
+                return self.place(i, self.index_of(self.layer.parent), "below")
+            return False
+        # the item just below is the top of the next layer or group down, or (at the bottom of a group)
+        # outside the group: then step out below the group
+        below = s - 1
+        if self.layers[below].parent == self.layer.parent:
+            return self.place(i, below, "below")
+        return self.place(i, self.index_of(self.layer.parent), "below")
+
     def move_layer(self, src, dst):
         dst = max(0, min(dst, len(self.layers) - 1))
         if src == dst:
+            return
+        if self.has_groups():
+            if src == self.active and dst == src + 1:
+                self.raise_layer()
+            elif src == self.active and dst == src - 1:
+                self.lower_layer()
+            else:
+                self.place(src, dst, "above" if dst > src else "below")
             return
         self.checkpoint("Move Layer")
         l = self.layers.pop(src)
@@ -471,11 +657,19 @@ class Document(QObject):
         self._last_prop = None
 
     def can_merge_down(self):
-        return self.active > 0 and self.layers[self.active - 1].adjust is None
+        l = self.layer
+        if l.is_group:
+            return True                          # merging a group makes it one layer
+        if self.active == 0:
+            return False
+        below = self.layers[self.active - 1]
+        return below.adjust is None and not below.is_group and below.parent == l.parent
 
     def merge_down(self):
         if not self.can_merge_down():
             return False
+        if self.layer.is_group:
+            return self.merge_group()
         self.checkpoint("Merge Down")
         top, below = self.layers[self.active], self.layers[self.active - 1]
         img = QImage(below.image)
@@ -505,10 +699,31 @@ class Document(QObject):
         self.changed.emit(QRect())
         return True
 
+    def merge_group(self, index=None):
+        """Turn a group into one layer that looks the same (its opacity and blend mode carry over)."""
+        i = self.active if index is None else index
+        g = self.layers[i]
+        if not g.is_group:
+            return False
+        self.checkpoint("Merge Group")
+        img = self.composite_group(i)
+        s = self.block_start(i)
+        merged = Layer(g.name, img, g.visible, g.opacity, "normal" if g.blend == PASS else g.blend, parent=g.parent)
+        self.layers[s:i + 1] = [merged]
+        self.active = s
+        self.layers_changed.emit()
+        self.changed.emit(QRect())
+        return True
+
     def merge_visible(self):
         self.checkpoint("Merge Visible")
         img = self.composite()
-        keep = [l for l in self.layers if not l.visible]
+        # hidden layers stay (in their groups when those stay too); everything shown becomes one layer
+        keep = [l for i, l in enumerate(self.layers) if not self.shown(i)]
+        uids = {l.uid for l in keep}
+        for l in keep:
+            while l.parent is not None and l.parent not in uids:
+                l.parent = self._by_uid()[l.parent].parent if l.parent in self._by_uid() else None
         merged = Layer("Merged", img)
         self.layers = keep + [merged]
         self.active = len(self.layers) - 1
@@ -527,6 +742,8 @@ class Document(QObject):
         pixels (call checkpoint first)."""
         index = self.active if index is None else index
         l = self.layers[index]
+        if l.is_group:
+            return                               # a group has no pixels of its own
         if l.editing_mask:
             l.mask = to_mask(img)
         else:
@@ -700,6 +917,8 @@ class Document(QObject):
         """`matrix`: the same change as a QTransform, so text layers are redrawn instead of resampled."""
         self.checkpoint(label)
         for l in self.layers:
+            if l.is_group:
+                continue
             if l.mask is not None:
                 l.mask = (mask_fn or fn)(l.mask)
             if l.text is not None and matrix is not None:
@@ -784,7 +1003,11 @@ class Document(QObject):
 
     # ------------------------------------------------------------ layer transforms
     def transform_layer(self, transform, label="Transform", smooth=True):
-        """Apply a QTransform (document coordinates) to the active layer, or to the selected pixels."""
+        """Apply a QTransform (document coordinates) to the active layer, or to the selected pixels.
+        A group: all of its layers (whole)."""
+        if self.layer.is_group:
+            self._transform_group(transform, label, smooth)
+            return
         self.checkpoint(label)
         l = self.layer
         carry_mask = l.mask is not None and not l.editing_mask and self.selection is None
@@ -838,6 +1061,79 @@ class Document(QObject):
         self.changed.emit(QRect())
         self.layers_changed.emit()
 
+    def _transform_group(self, transform, label, smooth=True):
+        self.checkpoint(label)
+        g = self.active
+        for j in range(self.block_start(g), g):
+            l = self.layers[j]
+            if l.is_group:
+                continue
+            if l.mask is not None:
+                l.mask = transform_mask(l.mask, transform, smooth)
+            if l.adjust is not None:
+                continue
+            if l.text is not None:
+                self._retext(l, transform)
+                continue
+            out = new_image(self.width, self.height)
+            p = QPainter(out)
+            p.setRenderHint(QPainter.SmoothPixmapTransform, smooth)
+            p.setTransform(transform)
+            p.drawImage(0, 0, l.image)
+            p.end()
+            l.image = out
+        self.changed.emit(QRect())
+        self.layers_changed.emit()
+
+    # ------------------------------------------------------------ groups: commands
+    def group_layer(self):
+        """Put the active layer (or group) into a new group in its place."""
+        i = self.active
+        self.checkpoint("Group Layers")
+        g = new_group(self._unique_name("Group"))
+        g.parent = self.layers[i].parent
+        self.layers[i].parent = g.uid
+        self.layers.insert(i + 1, g)
+        self.active = i + 1
+        self.layers_changed.emit()
+        self.changed.emit(QRect())
+        return g
+
+    def new_group(self):
+        """An empty group above the active layer."""
+        self.checkpoint("New Group")
+        g = new_group(self._unique_name("Group"))
+        index, g.parent = self._insert_point()
+        self.layers.insert(index, g)
+        self.active = index
+        self.layers_changed.emit()
+        self.changed.emit(QRect())
+        return g
+
+    def ungroup(self, index=None):
+        """Take a group's layers out of it and remove the group."""
+        i = self.active if index is None else index
+        g = self.layers[i]
+        if not g.is_group:
+            return False
+        self.checkpoint("Ungroup Layers")
+        for j in self.children(i):
+            self.layers[j].parent = g.parent
+        del self.layers[i]
+        self.active = max(0, i - 1)
+        self.layers_changed.emit()
+        self.changed.emit(QRect())
+        return True
+
+    def set_collapsed(self, i, on):
+        """Fold a group's layers away in the Layers panel (not an undo step)."""
+        l = self.layers[i]
+        if l.is_group and l.collapsed != on:
+            l.collapsed = on
+            if on and self.is_inside(self.active, l.uid):
+                self.active = i
+            self.layers_changed.emit()
+
     def flip_layer(self, horizontal=True):
         b = QRectF(self.selection_bounds())
         c = b.center()
@@ -856,6 +1152,8 @@ class Document(QObject):
         from .imageops import bbox, to_array
         total = None
         for l in self.layers:
+            if l.is_group:
+                continue
             a = to_array(l.image)[..., 3]
             b = bbox(a > 0)
             if b:

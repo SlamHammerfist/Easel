@@ -1,13 +1,13 @@
 """Side panels: colours, layers and history."""
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtGui import QBrush, QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QColorDialog, QComboBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
     QMenu, QSlider, QSpinBox, QStyle, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget, QGridLayout, QSizePolicy,
 )
 
 from . import theme
-from .document import BLEND_MODES
+from .document import BLEND_MODES, PASS
 from .icons import icon
 
 SWATCHES = ["#000000", "#ffffff", "#7f7f7f", "#c3c3c3", "#ef4444", "#f97316", "#f59e0b", "#eab308",
@@ -164,13 +164,41 @@ class ColorPanel(QWidget):
 
 
 # ---------------------------------------------------------------- layers
-def thumb_rects(row_rect, has_mask):
-    """(pixels thumbnail, mask thumbnail or None) for a row of the layer list."""
+INDENT = 14    # px per group level in the layer list
+
+
+def thumb_rects(row_rect, has_mask, indent=0):
+    """(pixels thumbnail, mask thumbnail or None) for a row of the layer list (`indent`: group levels)."""
     r = QRectF(row_rect).adjusted(4, 2, -4, -2)
     w = 44 if has_mask else 52
-    img = QRectF(r.left() + 32, r.top() + 4, w, r.height() - 8)
+    img = QRectF(r.left() + 32 + indent * INDENT, r.top() + 4, w, r.height() - 8)
     mask = QRectF(img.right() + 6, img.top(), w, img.height()) if has_mask else None
     return img, mask
+
+
+def arrow_rect(row_rect, indent=0):
+    """A group row's fold / unfold arrow."""
+    r = QRectF(row_rect).adjusted(4, 2, -4, -2)
+    return QRectF(r.left() + 30 + indent * INDENT, r.center().y() - 9, 18, 18)
+
+
+def _draw_folder(p, box, color, open_):
+    """A simple folder outline in `box`."""
+    w, h = box.width(), box.height()
+    s = min(w, h * 1.25) * 0.8
+    x, y = box.center().x() - s / 2, box.center().y() - s * 0.4
+    path = QPainterPath()
+    path.moveTo(x, y + s * 0.8)
+    path.lineTo(x, y)
+    path.lineTo(x + s * 0.38, y)
+    path.lineTo(x + s * 0.48, y + s * 0.12)
+    path.lineTo(x + s, y + s * 0.12)
+    path.lineTo(x + s, y + s * 0.8)
+    path.closeSubpath()
+    p.setPen(QPen(QColor(color), 1.6))
+    p.setBrush(Qt.NoBrush)
+    p.drawPath(path)
+    p.drawLine(QPointF(x, y + s * 0.26), QPointF(x + s, y + s * 0.26))
 
 
 def fx_badge_rect(row):
@@ -210,15 +238,26 @@ class LayerDelegate(QStyledItemDelegate):
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(t["hover"]))
             p.drawRoundedRect(r, 8, 8)
-        # eye
+        # eye (faint when the layer is in a hidden group)
         eye = QRectF(r.left() + 4, r.center().y() - 11, 22, 22)
-        ic = icon("eye", t["icon"] if layer.visible else t["icon_disabled"])
+        ic = icon("eye", t["icon"] if doc.shown(li) else t["icon_disabled"])
         ic.paint(p, eye.toRect())
         if not layer.visible:
             p.setPen(QPen(QColor(t["icon_disabled"]), 1.6))
             p.drawLine(eye.topLeft() + QPointF(4, 4), eye.bottomRight() - QPointF(4, 4))
+        depth = doc.depth(li)
+        if depth:
+            # a thin line for each group level, so the layers read as being inside
+            p.setPen(QPen(QColor(t["thumb_frame"]), 1))
+            for k in range(depth):
+                x = r.left() + 32 + k * INDENT + 5
+                p.drawLine(QPointF(x, r.top() + 2), QPointF(x, r.bottom() - 2))
+        if layer.is_group:
+            self._paint_group(p, option, r, li, layer, depth, t)
+            p.restore()
+            return
         # thumbnails: pixels, then the mask if there is one; the one being edited gets an accent frame
-        th, mth = thumb_rects(option.rect, layer.mask is not None)
+        th, mth = thumb_rects(option.rect, layer.mask is not None, depth)
         img = layer.image
         scale = min(th.width() / img.width(), th.height() / img.height())
         tw, thh = img.width() * scale, img.height() * scale
@@ -303,9 +342,44 @@ class LayerDelegate(QStyledItemDelegate):
             p.drawText(fx_badge_rect(option.rect), Qt.AlignCenter, "fx")
         p.restore()
 
+    def _paint_group(self, p, option, r, li, layer, depth, t):
+        doc = self.panel.doc
+        a = arrow_rect(option.rect, depth)
+        p.setPen(QPen(QColor(t["icon"]), 1.6))
+        p.setBrush(Qt.NoBrush)
+        c = a.center()
+        if layer.collapsed:     # ▸
+            p.drawPolyline([c + QPointF(-2, -4), c + QPointF(2, 0), c + QPointF(-2, 4)])
+        else:                   # ▾
+            p.drawPolyline([c + QPointF(-4, -2), c + QPointF(0, 2), c + QPointF(4, -2)])
+        box = QRectF(a.right() + 2, r.top() + 6, 34, r.height() - 12)
+        _draw_folder(p, box, t["icon"], not layer.collapsed)
+        tx = box.right() + 10
+        f = p.font()
+        f.setPointSizeF(9.5)
+        f.setBold(li == doc.active)
+        p.setFont(f)
+        p.setPen(QColor(t["checked_fg"] if li == doc.active else t["text"]))
+        name_r = QRectF(tx, r.top() + 5, r.right() - tx - 8, 20)
+        p.drawText(name_r, Qt.AlignLeft | Qt.AlignVCenter,
+                   p.fontMetrics().elidedText(layer.name, Qt.ElideRight, int(name_r.width())))
+        n = len(doc.children(li))
+        details = [f"group · {n} layer{'s' if n != 1 else ''}" if n else "empty group"]
+        if layer.blend != PASS:
+            details.append(dict((k, l) for k, l, _, _ in BLEND_MODES)[layer.blend])
+        if layer.opacity < 0.999:
+            details.append(f"{round(layer.opacity * 100)}%")
+        f.setBold(False)
+        f.setPointSizeF(8.5)
+        p.setFont(f)
+        p.setPen(QColor(t["muted"]))
+        p.drawText(QRectF(tx, r.top() + 24, r.right() - tx - 8, 16), Qt.AlignLeft | Qt.AlignVCenter,
+                   "  ·  ".join(details))
+
 
 class LayerList(QListWidget):
-    reordered = Signal(int, int)   # from layer index, to layer index
+    reordered = Signal(int, int, str)   # layer index, next to which layer index, "above" / "below" / "into"
+    arrow_clicked = Signal(int)         # a group's fold / unfold arrow
     eye_clicked = Signal(int)
     thumb_clicked = Signal(int, bool, bool)   # layer index, mask thumbnail?, Shift held
     text_thumb_double_clicked = Signal(int)
@@ -321,17 +395,27 @@ class LayerList(QListWidget):
         self.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
         self._drag_from = None
 
+    def _doc(self):
+        return getattr(self.parent(), "doc", None)
+
+    def _depth(self, li):
+        doc = self._doc()
+        return doc.depth(li) if doc is not None and li < len(doc.layers) else 0
+
     def mousePressEvent(self, e):
         item = self.itemAt(e.position().toPoint())
         if item is not None and e.position().x() < 34 and e.button() == Qt.LeftButton:
             self.eye_clicked.emit(item.data(Qt.UserRole))
             return
         if item is not None and e.button() == Qt.LeftButton:
-            panel = self.parent()
-            doc = getattr(panel, "doc", None)
+            doc = self._doc()
             li = item.data(Qt.UserRole)
+            if doc is not None and li < len(doc.layers) and doc.layers[li].is_group and \
+                    arrow_rect(self.visualItemRect(item), self._depth(li)).adjusted(-3, -3, 3, 3).contains(e.position()):
+                self.arrow_clicked.emit(li)
+                return
             if doc is not None and li < len(doc.layers) and doc.layers[li].mask is not None:
-                img_r, mask_r = thumb_rects(self.visualItemRect(item), True)
+                img_r, mask_r = thumb_rects(self.visualItemRect(item), True, self._depth(li))
                 pos = e.position()
                 if mask_r.adjusted(-3, -3, 3, 3).contains(pos) or img_r.adjusted(-3, -3, 3, 3).contains(pos):
                     self.thumb_clicked.emit(li, mask_r.adjusted(-3, -3, 3, 3).contains(pos),
@@ -344,16 +428,17 @@ class LayerList(QListWidget):
         doc = getattr(self.parent(), "doc", None)
         if item is not None and doc is not None and e.button() == Qt.LeftButton:
             li = item.data(Qt.UserRole)
-            if li < len(doc.layers) and doc.layers[li].has_effects and                     fx_badge_rect(self.visualItemRect(item)).adjusted(-4, -4, 4, 4).contains(e.position()):
+            if li < len(doc.layers) and doc.layers[li].has_effects and \
+                    fx_badge_rect(self.visualItemRect(item)).adjusted(-4, -4, 4, 4).contains(e.position()):
                 self.fx_double_clicked.emit(li)
                 return
             if li < len(doc.layers) and doc.layers[li].adjust is not None:
-                img_r, _ = thumb_rects(self.visualItemRect(item), True)
+                img_r, _ = thumb_rects(self.visualItemRect(item), True, self._depth(li))
                 if img_r.adjusted(-3, -3, 3, 3).contains(e.position()):
                     self.adjust_double_clicked.emit(li)
                     return
             if li < len(doc.layers) and doc.layers[li].text is not None:
-                img_r, _ = thumb_rects(self.visualItemRect(item), doc.layers[li].mask is not None)
+                img_r, _ = thumb_rects(self.visualItemRect(item), doc.layers[li].mask is not None, self._depth(li))
                 if img_r.adjusted(-3, -3, 3, 3).contains(e.position()):
                     self.text_thumb_double_clicked.emit(li)
                     return
@@ -364,16 +449,38 @@ class LayerList(QListWidget):
         self._drag_from = item.data(Qt.UserRole) if item else None
         super().startDrag(actions)
 
+    def drop_target(self, pos):
+        """(layer index, "above" / "below" / "into") for a drop at `pos`, or None."""
+        doc = self._doc()
+        if doc is None or self.count() == 0:
+            return None
+        item = self.itemAt(pos)
+        if item is None:
+            # below the last row: the bottom of the image, outside any group
+            last = self.item(self.count() - 1).data(Qt.UserRole)
+            while doc.layers[last].parent is not None:
+                last = doc.index_of(doc.layers[last].parent)
+            return last, "below"
+        li = item.data(Qt.UserRole)
+        r = self.visualItemRect(item)
+        y = (pos.y() - r.top()) / max(1, r.height())
+        if doc.layers[li].is_group:
+            if y < 0.25:
+                return li, "above"
+            if y > 0.75 and doc.layers[li].collapsed:
+                return li, "below"
+            return li, "into"
+        return li, ("above" if y < 0.5 else "below")
+
     def dropEvent(self, e):
-        super().dropEvent(e)
-        if self._drag_from is None:
-            return
-        n = self.count()
-        for row in range(n):
-            if self.item(row).data(Qt.UserRole) == self._drag_from:
-                self.reordered.emit(self._drag_from, n - 1 - row)
-                break
-        self._drag_from = None
+        # the document decides where the layer goes (groups move with all their layers); the list is then
+        # rebuilt from it, so Qt's own row move isn't used
+        src, self._drag_from = self._drag_from, None
+        e.setDropAction(Qt.IgnoreAction)
+        e.accept()
+        spot = self.drop_target(e.position().toPoint())
+        if src is not None and spot is not None:
+            self.reordered.emit(src, *spot)
 
 
 class LayersPanel(QWidget):
@@ -417,7 +524,8 @@ class LayersPanel(QWidget):
             lambda i: hasattr(self.window(), "edit_adjustment") and (self._settle(), self.window().edit_adjustment(i)))
         self.list.fx_double_clicked.connect(
             lambda i: hasattr(self.window(), "layer_style") and self.window().layer_style(index=i))
-        self.list.reordered.connect(lambda a, b: self.doc and (self._settle(), self.doc.move_layer(a, b)))
+        self.list.reordered.connect(lambda a, b, where: self.doc and (self._settle(), self.doc.place(a, b, where)))
+        self.list.arrow_clicked.connect(lambda i: self.doc and self.doc.set_collapsed(i, not self.doc.layers[i].collapsed))
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._context)
         lay.addWidget(self.list, 1)
@@ -427,10 +535,11 @@ class LayersPanel(QWidget):
         for name, tip, fn in (("add", "New layer (Ctrl+Shift+N)", lambda: self.doc.add_layer()),
                               ("copy", "Duplicate layer (Ctrl+J)", lambda: self.doc.duplicate_layer()),
                               ("merge", "Merge down (Ctrl+E)", lambda: self.doc.merge_down()),
-                              ("up", "Move layer up", lambda: self.doc.move_layer(self.doc.active, self.doc.active + 1)),
-                              ("down", "Move layer down", lambda: self.doc.move_layer(self.doc.active, self.doc.active - 1)),
+                              ("up", "Move layer up (Ctrl+])", lambda: self.doc.raise_layer()),
+                              ("down", "Move layer down (Ctrl+[)", lambda: self.doc.lower_layer()),
                               ("mask", "Add a layer mask (shows the selection, if any)", self._mask_button),
                               ("adjust", "New adjustment layer", self._adjust_button),
+                              ("group", "New group (Ctrl+G groups the current layer)", lambda: self.doc.new_group()),
                               ("lock", "Lock transparent pixels", self._toggle_lock),
                               ("delete", "Delete layer", lambda: self.doc.delete_layer())):
             b = QToolButton()
@@ -467,7 +576,7 @@ class LayersPanel(QWidget):
         if doc is None or i >= len(doc.layers):
             return None
         img = doc.layers[i].mask if mask else doc.layers[i].image
-        if img is None:
+        if img is None or doc.layers[i].is_group:
             return None
         key = img.cacheKey()
         cached = self._thumbs.get((i, mask))
@@ -518,15 +627,27 @@ class LayersPanel(QWidget):
         self.list.blockSignals(True)
         self.list.clear()
         if doc is not None:
+            current = 0
             for i in reversed(range(len(doc.layers))):
+                if any(g.collapsed for g in doc.ancestors(i)):
+                    continue                     # folded away inside a group
                 it = QListWidgetItem()
                 it.setData(Qt.UserRole, i)
                 it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsDragEnabled)
                 self.list.addItem(it)
-            self.list.setCurrentRow(len(doc.layers) - 1 - doc.active)
+                if i == doc.active:
+                    current = self.list.count() - 1
+            self.list.setCurrentRow(current)
             l = doc.layer
             self.blend.blockSignals(True)
+            has_pass = self.blend.itemData(0) == PASS
+            if l.is_group and not has_pass:
+                self.blend.insertItem(0, "Pass Through", PASS)
+            elif not l.is_group and has_pass:
+                self.blend.removeItem(0)
             self.blend.setCurrentIndex(max(0, self.blend.findData(l.blend)))
+            self.blend.setToolTip("Blend mode (Pass Through: the group's layers blend with what's below as if "
+                                  "they weren't grouped)" if l.is_group else "Blend mode")
             self.blend.blockSignals(False)
             for w in (self.opacity, self.slider):
                 w.blockSignals(True)
@@ -535,9 +656,12 @@ class LayersPanel(QWidget):
             for w in (self.opacity, self.slider):
                 w.blockSignals(False)
             self.buttons["merge"].setEnabled(doc.can_merge_down())
-            self.buttons["delete"].setEnabled(len(doc.layers) > 1)
+            self.buttons["delete"].setEnabled(any(not x.is_group for k, x in enumerate(doc.layers)
+                                                  if k < doc.block_start(doc.active) or k > doc.active))
             self.buttons["up"].setEnabled(doc.active < len(doc.layers) - 1)
-            self.buttons["down"].setEnabled(doc.active > 0)
+            self.buttons["down"].setEnabled(doc.block_start(doc.active) > 0 or l.parent is not None)
+            for name in ("mask", "lock"):
+                self.buttons[name].setEnabled(not l.is_group)
             self.buttons["mask"].setToolTip("Edit the layer's pixels / its mask (Ctrl+\\)" if l.mask is not None
                                             else "Add a layer mask (shows the selection, if any)")
         self.list.blockSignals(False)
@@ -552,9 +676,9 @@ class LayersPanel(QWidget):
             v.apply_transform()
 
     def _row_changed(self, row):
-        if self.doc is None or row < 0:
+        if self.doc is None or row < 0 or self.list.item(row) is None:
             return
-        new = len(self.doc.layers) - 1 - row
+        new = self.list.item(row).data(Qt.UserRole)
         if new != self.doc.active:
             self._settle()
         self.doc.set_active(new)
@@ -597,6 +721,7 @@ class LayersPanel(QWidget):
         win = self.window()
         m = QMenu(self)
         for name in ("act_new_layer", "act_dup_layer", "act_rename_layer", "act_delete_layer", None,
+                     "act_new_group", "act_group", "act_ungroup", None,
                      "act_merge_down", "act_merge_visible", "act_flatten", None, "act_layer_from_sel",
                      "act_lock_layer", None, "act_edit_text", "act_rasterize_text", "act_layer_style",
                      "act_clear_style", None, "act_mask_reveal", "act_mask_hide", "act_mask_edit",

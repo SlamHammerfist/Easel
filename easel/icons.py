@@ -289,6 +289,17 @@ def _draw_tool(name, p, c):
         half.closeSubpath()
         p.setBrush(QColor(c))
         p.drawPath(half)
+    elif name == "group":
+        # layer group: a folder
+        path = QPainterPath(QPointF(3.5, 18.5))
+        path.lineTo(3.5, 5.5)
+        path.lineTo(9.5, 5.5)
+        path.lineTo(11.5, 7.5)
+        path.lineTo(20.5, 7.5)
+        path.lineTo(20.5, 18.5)
+        path.closeSubpath()
+        p.drawPath(path)
+        p.drawLine(QPointF(3.5, 10.5), QPointF(20.5, 10.5))
     elif name == "zoom":
         p.drawEllipse(QRectF(3.5, 3.5, 12, 12))
         _pen(p, c, 2.4)
@@ -301,7 +312,7 @@ def _draw_tool(name, p, c):
 TOOL_ICONS = {"move", "rect_select", "ellipse_select", "lasso", "poly_lasso", "quick_select", "wand", "crop", "eyedropper", "brush",
               "pencil", "eraser", "fill", "gradient", "clone", "smudge", "blur", "sharpen", "dodge",
               "burn", "sponge", "bg_eraser", "magic_eraser", "heal", "text", "rect", "round_rect", "polygon", "star", "custom",
-              "ellipse", "line", "arrow", "zoom", "hand", "mask", "adjust"}
+              "ellipse", "line", "arrow", "zoom", "hand", "mask", "adjust", "group"}
 
 
 def tool_pixmap(name, size, color):

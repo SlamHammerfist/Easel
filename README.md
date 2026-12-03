@@ -58,6 +58,13 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
   editable and sharp; painting or filters turn it into pixels (undo to get the text back), as does
   *Rasterize Text*. .ora files keep the text
 - Merge down, merge visible, flatten, layer via cut, flip & rotate layer
+- **Layer groups**: *Layer → Group Layer* (Ctrl+G) puts the current layer in a group, *New Group* (or the folder
+  button) adds an empty one, *Ungroup* (Ctrl+Shift+G) takes the layers back out. Drag layers onto a group to put
+  them in, or above / below it to take them out; groups can hold groups. The arrow folds a group away. A group
+  has its own eye, opacity and blend mode: *Pass Through* (the default) blends its layers as if they weren't
+  grouped, any other mode makes the group on its own first, so adjustment layers inside change only the group.
+  The Move tool moves a whole group; duplicate, delete and Merge Group work on all of it. .ora files keep groups
+  (GIMP and Krita open them as groups too)
 - **Adjustment layers** (*Layer → New Adjustment Layer*, or the ◐ button in the Layers panel): Brightness /
   Contrast, Levels, Curves, Exposure, Vibrance, Hue / Saturation, Color Balance, Black & White, Sepia, Invert,
   Posterize and Threshold as layers that change everything below them without touching its pixels. Change the
@@ -160,6 +167,7 @@ existing installs take the full installer instead.
 .\.venv\Scripts\python tests\view_test.py          # how the canvas draws the image at each zoom
 .\.venv\Scripts\python tests\effects_test.py       # layer effects (drop shadow, glow, stroke, overlay)
 .\.venv\Scripts\python tests\adjlayers_test.py     # adjustment layers
+.\.venv\Scripts\python tests\groups_test.py        # layer groups
 .\.venv\Scripts\python tests\updater_test.py       # update checks and downloads, against a local fake GitHub
 .\.venv\Scripts\python tests\update_apply_test.py  # the real update helper on a copy of dist\EaselApp
 ```

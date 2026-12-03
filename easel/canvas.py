@@ -784,7 +784,11 @@ class CanvasView(QAbstractScrollArea):
             self.viewport().update()
             return
         layer = self.doc.layer
-        if tool in PAINT_TOOLS + ("fill", "gradient", "magic_eraser") + SHAPE_TOOLS + ("move",) and not layer.visible:
+        if tool in PAINT_TOOLS + ("fill", "gradient", "magic_eraser") + SHAPE_TOOLS and layer.is_group:
+            self.tool_hint.emit(f"“{layer.name}” is a group. Choose one of its layers to paint on.")
+            return
+        if tool in PAINT_TOOLS + ("fill", "gradient", "magic_eraser") + SHAPE_TOOLS + ("move",) and \
+                not self.doc.shown(self.doc.active):
             self.tool_hint.emit("The current layer is hidden. Show it to paint on it.")
             return
         if tool in PAINT_TOOLS:
@@ -810,6 +814,8 @@ class CanvasView(QAbstractScrollArea):
             self.drag = {"kind": "gradient", "start": pt, "end": pt, "base": QImage(self.doc.target)}
         elif tool in SHAPE_TOOLS:
             self.drag = {"kind": "shape", "start": pt, "end": pt, "base": QImage(self.doc.target)}
+        elif tool == "move" and layer.is_group:
+            self._begin_group_move(pt)
         elif tool == "move":
             if self._controls_hit(pos) is not None and self.begin_transform():
                 self._xform_press(pos, pt, mods)
@@ -1473,6 +1479,40 @@ class CanvasView(QAbstractScrollArea):
         self.doc.combine_selection(path, mode, "Magic Wand")
 
     # ------------------------------------------------------------ move
+    def _begin_group_move(self, pt):
+        """Dragging a group with the Move tool moves all of its layers (and their masks)."""
+        d = self.doc
+        g = d.active
+        parts = {j: (d.layers[j].image, d.layers[j].mask) for j in range(d.block_start(g), g)
+                 if not d.layers[j].is_group}
+        self.drag = {"kind": "move", "group": parts, "start": pt, "delta": QPoint(0, 0)}
+
+    def _preview_group_move(self, delta):
+        d = self.drag
+        d["delta"] = delta
+        ov = {}
+        for j, (img, mask) in d["group"].items():
+            l = self.doc.layers[j]
+            moved = []
+            for src, blank in ((img, new_image), (mask, new_mask)):
+                if src is None:
+                    moved.append(None)
+                    continue
+                out = blank(self.doc.width, self.doc.height)
+                p = QPainter(out)
+                p.drawImage(delta, src)
+                p.end()
+                moved.append(out)
+            if l.adjust is not None:
+                ov[j] = moved[1]                       # its mask is what's being edited
+            elif moved[1] is not None:
+                ov[j] = (moved[0], moved[1])
+            else:
+                ov[j] = moved[0]
+        self.override = ov
+        self.doc.composite(self.doc.rect, self.override, self.comp)
+        self.viewport().update()
+
     def _begin_move(self, pt):
         layer = self.doc.layer
         base = QImage(self.doc.target)
@@ -1500,6 +1540,9 @@ class CanvasView(QAbstractScrollArea):
 
     def _preview_move(self, delta):
         d = self.drag
+        if "group" in d:
+            self._preview_group_move(delta)
+            return
         d["delta"] = delta
         out = d["hole"].copy()
         p = QPainter(out)
@@ -1524,6 +1567,10 @@ class CanvasView(QAbstractScrollArea):
         if delta.isNull():
             self._cancel_preview()
             return
+        if "group" in d:
+            self.override = None
+            self.doc.transform_layer(QTransform.fromTranslate(delta.x(), delta.y()), "Move", smooth=False)
+            return
         l = self.doc.layer
         if l.text is not None and not l.editing_mask and self.doc.selection is None:
             # a whole text layer moves its text, so it stays editable
@@ -1542,9 +1589,12 @@ class CanvasView(QAbstractScrollArea):
             self.doc.set_selection(self.doc.selection.translated(QPointF(delta)), record=False)
 
     def nudge(self, dx, dy):
-        if not self.doc.layer.visible:
+        if not self.doc.shown(self.doc.active):
             return
-        self._begin_move(QPointF(0, 0))
+        if self.doc.layer.is_group:
+            self._begin_group_move(QPointF(0, 0))
+        else:
+            self._begin_move(QPointF(0, 0))
         d = self.drag
         self._preview_move(QPoint(dx, dy))
         self.drag = None
@@ -1710,6 +1760,10 @@ class CanvasView(QAbstractScrollArea):
             self.cancel_crop()
         doc = self.doc
         layer = doc.layer
+        if layer.is_group:
+            self.tool_hint.emit("Free Transform works on one layer at a time. Drag with the Move tool to move "
+                                "the whole group.")
+            return False
         if not layer.visible:
             self.tool_hint.emit("The current layer is hidden. Show it to transform it.")
             return False
@@ -1899,6 +1953,8 @@ class CanvasView(QAbstractScrollArea):
         return r
 
     def _controls_quad(self):
+        if self.doc.layer.is_group:
+            return None
         r = self._controls_rect()
         if r is None:
             return None

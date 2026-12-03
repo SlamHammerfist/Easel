@@ -245,6 +245,21 @@ class MainWindow(QMainWindow):
         wrapper.__name__ = fn.__name__
         return wrapper
 
+    def _need_pixels(fn):
+        """For commands that change a layer's pixels: a group has none, so say so instead."""
+        def wrapper(self, *a, **kw):
+            if self.doc is None:
+                return
+            if self.doc.layer.is_group:
+                self.group_hint()
+                return
+            return fn(self, *a, **kw)
+        wrapper.__name__ = fn.__name__
+        return wrapper
+
+    def group_hint(self):
+        self.hint(f"“{self.doc.layer.name}” is a group. Choose one of its layers to change pixels.")
+
     # ------------------------------------------------------------ actions & menus
     def _build_actions(self):
         A = self._act
@@ -289,10 +304,16 @@ class MainWindow(QMainWindow):
         self.act_merge_down = A("&Merge Down", lambda: self.doc and self.doc.merge_down(), "Ctrl+E")
         self.act_merge_visible = A("Merge &Visible", lambda: self.doc and self.doc.merge_visible(), "Ctrl+Shift+E")
         self.act_flatten = A("&Flatten Image", lambda: self.doc and self.doc.flatten())
-        self.act_raise = A("Bring &Forward", lambda: self.doc and self.doc.move_layer(self.doc.active, self.doc.active + 1),
+        self.act_raise = A("Bring &Forward", lambda: self.doc and (self.layers._settle(), self.doc.raise_layer()),
                            "Ctrl+]")
-        self.act_lower = A("Send &Backward", lambda: self.doc and self.doc.move_layer(self.doc.active, self.doc.active - 1),
+        self.act_lower = A("Send &Backward", lambda: self.doc and (self.layers._settle(), self.doc.lower_layer()),
                            "Ctrl+[")
+        # groups
+        self.act_new_group = A("New &Group", lambda: self.doc and (self.layers._settle(), self.doc.new_group()))
+        self.act_group = A("&Group Layer", lambda: self.doc and (self.layers._settle(), self.doc.group_layer()),
+                           "Ctrl+G")
+        self.act_ungroup = A("&Ungroup", lambda: self.doc and (self.layers._settle(), self.doc.ungroup()),
+                             "Ctrl+Shift+G")
         self.act_transform = A("Free &Transform", self.free_transform, "Ctrl+T")
         self.act_numeric_transform = A("&Numeric Transform…", self.transform)
         self.act_layer_flip_h = A("Flip Layer Horizontal", lambda: self.doc and self.doc.flip_layer(True))
@@ -430,6 +451,8 @@ class MainWindow(QMainWindow):
         l = m.addMenu("&Layer")
         l.addActions([self.act_new_layer, self.act_dup_layer, self.act_layer_from_sel, self.act_rename_layer,
                       self.act_delete_layer])
+        l.addSeparator()
+        l.addActions([self.act_new_group, self.act_group, self.act_ungroup])
         l.addSeparator()
         l.addActions([self.act_raise, self.act_lower])
         l.addSeparator()
@@ -1133,14 +1156,22 @@ class MainWindow(QMainWindow):
                 a.setEnabled(sel)
             self.act_sel_inv.setEnabled(True)
             self.act_merge_down.setEnabled(d.can_merge_down())
-            self.act_delete_layer.setEnabled(len(d.layers) > 1)
+            self.act_merge_down.setText("&Merge Group" if d.layer.is_group else "&Merge Down")
+            s0 = d.block_start(d.active)
+            self.act_delete_layer.setEnabled(any(not x.is_group for k, x in enumerate(d.layers)
+                                                 if k < s0 or k > d.active))
+            self.act_ungroup.setEnabled(d.layer.is_group)
+            grp = d.layer.is_group
+            for a in (self.act_transform, self.act_numeric_transform, self.act_layer_style, self.act_mask_reveal,
+                      self.act_mask_hide, self.act_lock_layer):
+                a.setEnabled(not grp)
             self.act_lock_layer.setText("Unlock Transparent Pixels" if d.layer.locked else "Lock Transparent Pixels")
             has_mask = d.layer.mask is not None
             sel_word = "Selection" if sel else "All"
             self.act_mask_reveal.setText(f"&Reveal {sel_word}")
             self.act_mask_hide.setText(f"&Hide {sel_word}")
             for a in (self.act_mask_reveal, self.act_mask_hide):
-                a.setEnabled(not has_mask)
+                a.setEnabled(not has_mask and not d.layer.is_group)
             for a in (self.act_mask_edit, self.act_mask_disable, self.act_mask_apply, self.act_mask_delete,
                       self.act_mask_select):
                 a.setEnabled(has_mask)
@@ -1149,7 +1180,7 @@ class MainWindow(QMainWindow):
                 a.setEnabled(d.layer.text is not None)
             self.act_clear_style.setEnabled(d.layer.has_effects)
             adj = d.layer.adjust is not None
-            self.act_layer_style.setEnabled(not adj)
+            self.act_layer_style.setEnabled(not adj and not d.layer.is_group)
             self.act_edit_adjust.setEnabled(adj and adjlib.has_settings(d.layer.adjust["kind"]))
             for a in (self.act_mask_edit, self.act_mask_apply, self.act_mask_delete):
                 a.setEnabled(has_mask and not adj)
@@ -1476,7 +1507,12 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ edit
     def _selected_pixels(self, merged=False):
         d = self.doc
-        src = d.composite() if merged else d.target
+        if merged:
+            src = d.composite()
+        elif d.layer.is_group:
+            src = d.composite_group(d.active)    # a group copies as it looks
+        else:
+            src = d.target
         r = d.selection_bounds()
         if r.isEmpty():
             return None
@@ -1511,7 +1547,7 @@ class MainWindow(QMainWindow):
             return
         self._place_as_layer(img.convertToFormat(ops.LAYER_FORMAT), "Pasted", "Paste")
 
-    @_need_doc
+    @_need_pixels
     def clear(self, label="Clear"):
         d = self.doc
         d.checkpoint(label)
@@ -1538,7 +1574,7 @@ class MainWindow(QMainWindow):
         elif d.selection is not None or d.editing_mask or not d.delete_layer():
             self.clear()
 
-    @_need_doc
+    @_need_pixels
     def fill_selection(self, background):
         d = self.doc
         color = self.opts.secondary if background else self.opts.primary
@@ -1553,7 +1589,7 @@ class MainWindow(QMainWindow):
         p.end()
         d.set_layer_image(img)
 
-    @_need_doc
+    @_need_pixels
     def stroke_selection(self):
         d = self.doc
         if d.selection is None:
@@ -1637,6 +1673,9 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ adjustments & filters
     def _filter_target(self):
         d = self.doc
+        if d.layer.is_group:
+            self.group_hint()
+            return None
         if not d.layer.visible:
             self.hint("The current layer is hidden.")
             return None
@@ -1759,7 +1798,7 @@ class MainWindow(QMainWindow):
         self.hint(f"Feathered by {r} px: adjustments and filters now fade out at the edge.")
 
     # ------------------------------------------------------------ layer masks
-    @_need_doc
+    @_need_pixels
     def add_mask(self, reveal=True):
         d = self.doc
         if d.layer.mask is not None:
@@ -1780,12 +1819,12 @@ class MainWindow(QMainWindow):
         self.hint("Editing the layer mask: black hides, white shows." if on else "Editing the layer's pixels.")
 
     # ------------------------------------------------------------ layers
-    @_need_doc
+    @_need_pixels
     def free_transform(self):
         if self.view is not None:
             self.view.begin_transform()
 
-    @_need_doc
+    @_need_pixels
     def transform(self):
         d = self.doc
         v = self.view
@@ -1879,7 +1918,7 @@ class MainWindow(QMainWindow):
     def layer_style(self, first=None, index=None):
         """Layer > Layer Style: add or change the active layer's effects, previewed on the canvas."""
         d = self.doc
-        if d is None:
+        if d is None or (index is None and d.layer.is_group):
             return
         self.layers._settle()
         if index is not None:
