@@ -553,8 +553,7 @@ class LayersPanel(QWidget):
         bar = QHBoxLayout()
         bar.setSpacing(2)
         self.buttons = {}
-        for name, tip, fn in (("add", "New layer (Ctrl+Shift+N)", lambda: self.doc.add_layer()),
-                              ("copy", "Duplicate layer (Ctrl+J)", lambda: self.doc.duplicate_layer()),
+        for name, tip, fn in (("copy", "Duplicate layer (Ctrl+J)", lambda: self.doc.duplicate_layer()),
                               ("merge", "Merge down (Ctrl+E)", lambda: self.doc.merge_down()),
                               ("up", "Move layer up (Ctrl+])", lambda: self.doc.raise_layer()),
                               ("down", "Move layer down (Ctrl+[)", lambda: self.doc.lower_layer()),
@@ -562,6 +561,7 @@ class LayersPanel(QWidget):
                               ("adjust", "New adjustment layer", self._adjust_button),
                               ("group", "New group (Ctrl+G groups the current layer)", lambda: self.doc.new_group()),
                               ("lock", "Lock transparent pixels", self._toggle_lock),
+                              ("add", "New layer (Ctrl+Shift+N)", lambda: self.doc.add_layer()),
                               ("delete", "Delete layer", lambda: self.doc.delete_layer())):
             b = QToolButton()
             b.setIcon(icon(name))
