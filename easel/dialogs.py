@@ -805,6 +805,53 @@ class ColorRangeDialog(QDialog):
         return self._weights(self.arr) >= 0.5, self.mode.currentData()
 
 
+class ContentAwareFillDialog(QDialog):
+    """Edit > Content-Aware Fill: where the texture comes from and where the result goes."""
+
+    def __init__(self, parent, values=None, empty_layer=False):
+        super().__init__(parent)
+        self.setWindowTitle("Content-Aware Fill")
+        v = dict(all_layers=False, whole=False, expand=2, new_layer=False)
+        v.update(values or {})
+        if empty_layer:
+            v.update(all_layers=True, new_layer=True)
+        form = QFormLayout()
+        self.source = QComboBox()
+        self.source.addItem("This layer", False)
+        self.source.addItem("All layers", True)
+        self.source.setCurrentIndex(1 if v["all_layers"] else 0)
+        form.addRow("Sample from:", self.source)
+        self.area = QComboBox()
+        self.area.addItem("Around the selection", False)
+        self.area.addItem("Whole image (slower)", True)
+        self.area.setCurrentIndex(1 if v["whole"] else 0)
+        form.addRow("Sample area:", self.area)
+        self.expand = _spin(0, 50, v["expand"], " px")
+        self.expand.setToolTip("Grow the area a little, so an object's soft edge or halo is filled too")
+        form.addRow("Expand selection:", self.expand)
+        self.new_layer = QCheckBox("Fill on a new layer")
+        self.new_layer.setToolTip("Put the fill on its own layer above, leaving this layer untouched")
+        self.new_layer.setChecked(v["new_layer"])
+        form.addRow("", self.new_layer)
+        lay = QVBoxLayout(self)
+        intro = QLabel("Fills the selection with texture from around it, as if what was there had never "
+                       "been. Select a little more than the object, shadow included.")
+        intro.setWordWrap(True)
+        lay.addWidget(intro)
+        if empty_layer:
+            note = QLabel("This layer is empty around the selection, so the fill samples all layers and "
+                          "goes on a new layer.")
+            note.setWordWrap(True)
+            lay.addWidget(note)
+        lay.addLayout(form)
+        lay.addWidget(_buttons(self, "Fill"))
+        self.setMinimumWidth(380)
+
+    def values(self):
+        return dict(all_layers=self.source.currentData(), whole=self.area.currentData(),
+                    expand=self.expand.value(), new_layer=self.new_layer.isChecked())
+
+
 class _ColorButton(QPushButton):
     """A button showing a colour; clicking it opens the colour picker."""
     changed = Signal(str)

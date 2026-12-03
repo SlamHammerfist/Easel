@@ -305,6 +305,7 @@ class MainWindow(QMainWindow):
         self.act_fill_fg = A("Fill with &Foreground Colour", lambda: self.fill_selection(False), "Alt+Backspace")
         self.act_fill_bg = A("Fill with &Background Colour", lambda: self.fill_selection(True), "Ctrl+Backspace")
         self.act_stroke = A("&Stroke Selection…", self.stroke_selection)
+        self.act_caf = A("Content-&Aware Fill…", self.content_aware_fill, "Shift+Backspace")
         # image
         self.act_image_size = A("&Image Size…", self.image_size, "Ctrl+Alt+I")
         self.act_canvas_size = A("&Canvas Size…", self.canvas_size, "Ctrl+Alt+C")
@@ -453,7 +454,7 @@ class MainWindow(QMainWindow):
         e.addSeparator()
         e.addActions([self.act_cut, self.act_copy, self.act_copy_merged, self.act_paste, self.act_clear])
         e.addSeparator()
-        e.addActions([self.act_fill_fg, self.act_fill_bg, self.act_stroke])
+        e.addActions([self.act_fill_fg, self.act_fill_bg, self.act_caf, self.act_stroke])
         i = m.addMenu("&Image")
         adj = i.addMenu("&Adjustments")
         for k in ("brightness", "levels", "curves", "exposure", None, "hue", "balance", "vibrance", None, "auto_levels",
@@ -1175,7 +1176,8 @@ class MainWindow(QMainWindow):
             self.act_redo.setEnabled(d.can_redo())
             sel = d.has_selection()
             for a in (self.act_deselect, self.act_crop_sel, self.act_sel_inv, self.act_layer_from_sel,
-                      self.act_stroke, self.act_sel_grow, self.act_sel_shrink, self.act_sel_feather):
+                      self.act_stroke, self.act_caf, self.act_sel_grow, self.act_sel_shrink,
+                      self.act_sel_feather):
                 a.setEnabled(sel)
             self.act_sel_inv.setEnabled(True)
             self.act_merge_down.setEnabled(d.can_merge_down())
@@ -1613,6 +1615,79 @@ class MainWindow(QMainWindow):
         p.fillRect(d.rect, color)
         p.end()
         d.set_layer_image(img)
+
+    @_need_pixels
+    def content_aware_fill(self):
+        """Edit > Content-Aware Fill (Shift+Backspace): fill the selection with texture from around it."""
+        import numpy as np
+        from .fill import content_aware_fill
+        from .heal import _premul, _straight, dilate
+        from PySide6.QtWidgets import QProgressDialog
+        d = self.doc
+        sel = d.selection_mask()
+        if sel is None or not sel.any():
+            self.hint("Select the area to fill first: draw a selection a little bigger than what you want gone.")
+            return
+        l = d.layer
+        if l.adjust is not None:
+            self.hint("An adjustment layer has no pixels to fill. Pick a pixel layer, or fill on a new layer "
+                      "from a pixel layer with Sample from: All layers.")
+            return
+        if l.editing_mask:
+            self.hint("Content-Aware Fill works on pixels, not on a mask. Click the layer's thumbnail to edit "
+                      "its pixels.")
+            return
+        if not l.visible:
+            self.hint("The current layer is hidden.")
+            return
+        mask = sel.astype(np.float32) / 255.0
+        hard = mask > 0.5
+        target = ops.to_array(d.target)
+        near = dilate(hard, 24) & ~hard
+        empty = not near.any() or int(target[..., 3][near].max()) == 0
+        dd = dlg.ContentAwareFillDialog(self, getattr(self, "_caf_opts", None), empty_layer=empty)
+        if dd.exec() != dlg.QDialog.Accepted:
+            return
+        o = dd.values()
+        if not empty:
+            self._caf_opts = o
+        if o["expand"]:
+            mask = np.maximum(mask, dilate(hard, o["expand"]).astype(np.float32))
+        src = ops.to_array(d.composite()) if o["all_layers"] else target
+        h, w = mask.shape
+        pd = QProgressDialog("Filling the selection…", "Cancel", 0, 1000, self)
+        pd.setWindowTitle("Content-Aware Fill")
+        pd.setWindowModality(Qt.WindowModal)
+        pd.setMinimumDuration(300)
+        pd.setAutoClose(False)
+
+        def progress(f):
+            pd.setValue(int(f * 1000))
+            QApplication.processEvents()
+            return not pd.wasCanceled()
+
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            out = content_aware_fill(src, mask, margin=max(h, w) if o["whole"] else None, progress=progress)
+        finally:
+            QApplication.restoreOverrideCursor()
+            pd.close()
+        if out is None:
+            return                                         # cancelled
+        m = mask[..., None]
+        if o["new_layer"]:
+            piece = out.copy()
+            piece[..., 3] = np.clip(out[..., 3] * mask + 0.5, 0, 255).astype(np.uint8)
+            d.add_layer("Content-Aware Fill", ops.to_qimage(piece),
+                        label="Content-Aware Fill")
+            return
+        if o["all_layers"]:
+            # the fill was made from everything visible: put it into this layer's selected area
+            out = _straight(_premul(target) * (1 - m) + _premul(out) * m)
+        if d.target_locked:
+            out[..., 3] = target[..., 3]                     # transparency locked: only colours change
+        d.checkpoint("Content-Aware Fill")
+        d.set_layer_image(ops.to_qimage(out))
 
     @_need_pixels
     def stroke_selection(self):

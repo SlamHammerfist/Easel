@@ -98,6 +98,9 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
   a tonal range for Dodge and Burn, and Saturate / Desaturate for Sponge. Alt swaps Dodge and Burn
 - **Spot Healing Brush** (J): paint over a blemish or speck and it blends away when you let go, using texture
   from nearby with the colour matched to its surroundings
+- **Content-Aware Fill** (*Edit → Content-Aware Fill…*, Shift+Backspace): select something to remove (a person,
+  a wire, a sign) and it's filled with texture from around it, with lines and edges carried through. Sample
+  this layer or all layers, around the selection or the whole image, and fill in place or on a new layer
 - **Background Eraser** and **Magic Eraser** (E, with the Eraser): the Background Eraser erases the colour under
   the brush centre while keeping edges of other colours (tolerance, sampling Continuous / Once, Contiguous /
   Discontiguous, Protect foreground colour); the Magic Eraser erases an area of similar colour with one click
@@ -173,6 +176,7 @@ existing installs take the full installer instead.
 .\.venv\Scripts\python tests\adjlayers_test.py     # adjustment layers
 .\.venv\Scripts\python tests\groups_test.py        # layer groups
 .\.venv\Scripts\python tests\clipping_test.py      # clipping masks
+.\.venv\Scripts\python tests\fill_test.py          # content-aware fill
 .\.venv\Scripts\python tests\updater_test.py       # update checks and downloads, against a local fake GitHub
 .\.venv\Scripts\python tests\update_apply_test.py  # the real update helper on a copy of dist\EaselApp
 ```
