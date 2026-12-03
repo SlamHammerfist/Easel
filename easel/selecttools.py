@@ -61,39 +61,35 @@ def _disc(r):
 
 
 class QuickSelect:
-    """A Quick Selection stroke: every dab grows the selection from the pixels under the brush into
-    connected pixels of similar colour nearby. `mask` is the (h, w) bool result so far."""
+    """A Quick Selection stroke: every dab selects the pixels under the round brush that are similar in
+    colour to (and connected with) the middle of the brush, so it stops at edges it crosses. It reaches
+    only a little past the brush, to snap onto a nearby edge. `mask` is the (h, w) bool result so far."""
 
     def __init__(self, arr, size):
         self.arr = arr[..., :3].astype(np.int16)
         self.alpha = arr[..., 3]
         self.h, self.w = arr.shape[:2]
         self.r = max(1.0, size / 2)
-        self.reach = int(self.r * 2.5 + 12)           # how far one dab can grow past the brush
+        self.limit = self.r + max(1.0, self.r * 0.15)    # how far past the brush edge a dab can snap
         self.mask = np.zeros((self.h, self.w), bool)
         self.touched = None                           # (x0, y0, x1, y1) of the last dab's window
 
     def dab(self, x, y):
         cx, cy = int(round(x)), int(round(y))
-        disc, n = _disc(self.r)
-        R = n + self.reach
-        x0, y0, x1, y1 = max(0, cx - R), max(0, cy - R), min(self.w, cx + R + 1), min(self.h, cy + R + 1)
+        n = int(np.ceil(self.limit))
+        x0, y0, x1, y1 = max(0, cx - n), max(0, cy - n), min(self.w, cx + n + 1), min(self.h, cy + n + 1)
         if x1 <= x0 or y1 <= y0:
             return None
         win = self.arr[y0:y1, x0:x1]
-        # the brush disc inside the window
-        bx0, by0 = cx - n - x0, cy - n - y0
-        brush = np.zeros(win.shape[:2], bool)
-        sx0, sy0 = max(0, bx0), max(0, by0)
-        sx1, sy1 = min(brush.shape[1], bx0 + disc.shape[1]), min(brush.shape[0], by0 + disc.shape[0])
-        if sx1 <= sx0 or sy1 <= sy0:
+        yy, xx = np.mgrid[y0 - cy:y1 - cy, x0 - cx:x1 - cx]
+        dist2 = xx * xx + yy * yy
+        opaque = self.alpha[y0:y1, x0:x1] > 0
+        reach = (dist2 <= self.limit * self.limit) & opaque
+        # the middle of the brush sets the colour; it is always selected
+        core = (dist2 <= max(0.5, self.r * 0.35) ** 2) & opaque
+        if not core.any():
             return None
-        brush[sy0:sy1, sx0:sx1] = disc[sy0 - by0:sy1 - by0, sx0 - bx0:sx1 - bx0]
-        brush &= self.alpha[y0:y1, x0:x1] > 0
-        if not brush.any():
-            return None
-        # the colours under the brush: a handful of representatives, so textured areas grow too
-        cols = win[brush]
+        cols = win[core]
         if len(cols) > 6:
             idx = np.linspace(0, len(cols) - 1, 6).astype(int)
             order = np.argsort(cols.astype(np.int32).sum(-1))
@@ -105,11 +101,10 @@ class QuickSelect:
         d = np.full(win.shape[:2], 1e9, np.float32)
         for c in reps:
             d = np.minimum(d, np.abs(win - c).max(-1))
-        sim = (d <= tol) & (self.alpha[y0:y1, x0:x1] > 0)
-        sim |= brush
-        # keep only what is connected to the brush
+        sim = ((d <= tol) & reach) | core
+        # keep only what is connected to the middle of the brush
         grown = np.zeros_like(sim)
-        seeds = brush.copy()
+        seeds = core.copy()
         while seeds.any():
             ys, xs = np.nonzero(seeds)
             part = connected_mask(sim, int(xs[0]), int(ys[0]))

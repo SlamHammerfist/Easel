@@ -148,27 +148,50 @@ check(v.poly is None, "switching tools drops the unfinished polygon")
 qs = QuickSelect(a, 30)
 qs.dab(120, 150)
 m = qs.result()
-inter = (m & disc).sum() / disc.sum()
-leak = (m & ~disc).sum() / disc.sum()
-check(inter > 0.9 and leak < 0.05, f"one dab inside the disc selects the disc ({inter:.2f} covered, {leak:.2f} leaked)")
+ring = (yy - 150) ** 2 + (xx - 120) ** 2
+check(m[ring <= 13 ** 2].mean() > 0.97, "one dab selects the area under the brush")
+check(not m[ring > 18 ** 2].any(), f"and nothing much past the brush ({int(m.sum())} px, brush {int(np.pi * 225)})")
+
+qs = QuickSelect(a, 30)
+qs.dab(56, 150)                                   # the brush overlaps the disc's left edge (x = 50)
+m = qs.result()
+check(m[150, 52:66].all(), "a dab across an edge selects the side under the brush's middle")
+check(not m[140:161, 30:48].any(), "and stops at the edge")
+
+# a flat, low-contrast picture (pixel art): one dab still only covers the brush
+flat = np.zeros((200, 200, 4), np.uint8)
+flat[..., 3] = 255
+flat[..., :3] = (150, 170, 220)
+flat[60:140, 60:140, :3] = (160, 180, 225)
+qs = QuickSelect(flat, 20)
+qs.dab(100, 100)
+m = qs.result()
+fy, fx = np.mgrid[0:200, 0:200]
+check(m.sum() < np.pi * 13 ** 2 and not m[(fy - 100) ** 2 + (fx - 100) ** 2 > 12.5 ** 2].any(),
+      f"a flat area doesn't grow past a 20 px brush ({int(m.sum())} px)")
 check(qs.dab(-500, -500) is None, "a dab off the image does nothing")
+clear = flat.copy()
+clear[..., 3] = 0
+check(QuickSelect(clear, 20).dab(100, 100) is None, "transparent pixels are never selected")
 
 doc.deselect()
 win.set_tool("quick_select")
 win.opts.set(size=30, sample_merged=False)
 drag(v, (100, 150), (140, 150), steps=6)
 m = sel_mask()
-inter = (m & disc).sum() / disc.sum()
-check(inter > 0.95 and (m & ~disc).sum() < 0.05 * disc.sum(), f"quick selection selects the disc ({inter:.2f})")
+check(m[140:161, 100:141].mean() > 0.95, "a stroke selects the band it paints over")
+check(not selected(120, 172) and not selected(120, 128) and not selected(80, 150),
+      "and not the rest of the disc")
 check(doc.undo_stack[-1][0] == "Quick Selection", "Quick Selection history step")
 check(v.drag is None, "the stroke has finished")
 # the next stroke adds without Shift
 drag(v, (300, 150), (320, 150), steps=4)
-check(selected(120, 150) and selected(310, 120), "a second stroke adds the blue square")
+check(selected(120, 150) and selected(310, 150), "a second stroke adds to the selection")
+check(not selected(310, 115), "only where it painted")
 check(not selected(230, 50), "the white background stays unselected")
 # Alt subtracts
 drag(v, (300, 150), (320, 150), steps=4, mods=Qt.AltModifier)
-check(selected(120, 150) and not selected(310, 120), "Alt removes the square again")
+check(selected(120, 150) and not selected(310, 150), "Alt removes it again")
 
 # ---------------------------------------------------------------- colour range
 wr = color_range(a, "sampled", (200, 40, 40), 60)
