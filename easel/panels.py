@@ -173,6 +173,12 @@ def thumb_rects(row_rect, has_mask):
     return img, mask
 
 
+def fx_badge_rect(row):
+    """Where a layer row shows "fx" when the layer has effects (double-click it to edit them)."""
+    r = QRectF(row).adjusted(4, 2, -4, -2)
+    return QRectF(r.right() - 26, r.bottom() - 20, 22, 16)
+
+
 class LayerDelegate(QStyledItemDelegate):
     ROW = 48
 
@@ -276,10 +282,17 @@ class LayerDelegate(QStyledItemDelegate):
             f.setPointSizeF(8.5)
             p.setFont(f)
             p.setPen(QColor(t["muted"]))
-            p.drawText(QRectF(tx, r.top() + 24, r.right() - tx - 4, 16), Qt.AlignLeft | Qt.AlignVCenter,
+            p.drawText(QRectF(tx, r.top() + 24, r.right() - tx - 30, 16), Qt.AlignLeft | Qt.AlignVCenter,
                        "  ·  ".join(details))
         if layer.locked:
             icon("lock", t["icon_soft"]).paint(p, QRect(int(r.right() - 22), int(r.top() + 8), 14, 14))
+        if layer.has_effects:
+            f.setBold(True)
+            f.setItalic(True)
+            f.setPointSizeF(8.5)
+            p.setFont(f)
+            p.setPen(QColor(t["accent"]))
+            p.drawText(fx_badge_rect(option.rect), Qt.AlignCenter, "fx")
         p.restore()
 
 
@@ -288,6 +301,7 @@ class LayerList(QListWidget):
     eye_clicked = Signal(int)
     thumb_clicked = Signal(int, bool, bool)   # layer index, mask thumbnail?, Shift held
     text_thumb_double_clicked = Signal(int)
+    fx_double_clicked = Signal(int)
 
     def __init__(self):
         super().__init__()
@@ -321,6 +335,9 @@ class LayerList(QListWidget):
         doc = getattr(self.parent(), "doc", None)
         if item is not None and doc is not None and e.button() == Qt.LeftButton:
             li = item.data(Qt.UserRole)
+            if li < len(doc.layers) and doc.layers[li].has_effects and                     fx_badge_rect(self.visualItemRect(item)).adjusted(-4, -4, 4, 4).contains(e.position()):
+                self.fx_double_clicked.emit(li)
+                return
             if li < len(doc.layers) and doc.layers[li].text is not None:
                 img_r, _ = thumb_rects(self.visualItemRect(item), doc.layers[li].mask is not None)
                 if img_r.adjusted(-3, -3, 3, 3).contains(e.position()):
@@ -382,6 +399,8 @@ class LayersPanel(QWidget):
         self.list.eye_clicked.connect(self._toggle_eye)
         self.list.thumb_clicked.connect(self._thumb_clicked)
         self.list.text_thumb_double_clicked.connect(self._edit_text)
+        self.list.fx_double_clicked.connect(
+            lambda i: hasattr(self.window(), "layer_style") and self.window().layer_style(index=i))
         self.list.reordered.connect(lambda a, b: self.doc and (self._settle(), self.doc.move_layer(a, b)))
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._context)
@@ -556,7 +575,8 @@ class LayersPanel(QWidget):
         m = QMenu(self)
         for name in ("act_new_layer", "act_dup_layer", "act_rename_layer", "act_delete_layer", None,
                      "act_merge_down", "act_merge_visible", "act_flatten", None, "act_layer_from_sel",
-                     "act_lock_layer", None, "act_edit_text", "act_rasterize_text", None, "act_mask_reveal", "act_mask_hide", "act_mask_edit",
+                     "act_lock_layer", None, "act_edit_text", "act_rasterize_text", "act_layer_style",
+                     "act_clear_style", None, "act_mask_reveal", "act_mask_hide", "act_mask_edit",
                      "act_mask_disable", "act_mask_apply", "act_mask_delete", "act_mask_select"):
             if name is None:
                 m.addSeparator()

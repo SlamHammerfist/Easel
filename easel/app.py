@@ -23,6 +23,7 @@ from . import text as textlib
 from .log import log, log_dir
 from .canvas import PAINT_TOOLS, SHAPE_TOOLS, CanvasView, ToolOptions
 from .retouch import STRENGTH_TOOLS
+from . import fx as fxlib
 from . import shapes as shapelib
 from .chrome import FloatPanel, ToolGroupButton, icon_file
 from .document import Document, mask_to_path, new_image, rect_path
@@ -339,6 +340,9 @@ class MainWindow(QMainWindow):
         self.act_lock_layer = A("Lock &Transparent Pixels", lambda: self.doc and self.layers._toggle_lock(), "/")
         self.act_edit_text = A("&Edit Text…", lambda: self.edit_text())
         self.act_rasterize_text = A("Rasteri&ze Text", lambda: self.doc and self.doc.rasterize_text())
+        self.act_layer_style = A("Layer &Style…", lambda: self.layer_style())
+        self.act_clear_style = A("&Clear Layer Style", lambda: self.doc and (
+            self.layers._settle(), self.doc.set_effects(None, label="Clear Layer Style")))
         # layer masks
         self.act_mask_reveal = A("&Reveal All", lambda: self.add_mask(True))
         self.act_mask_hide = A("&Hide All", lambda: self.add_mask(False))
@@ -466,6 +470,7 @@ class MainWindow(QMainWindow):
         l.addAction(self.act_lock_layer)
         l.addSeparator()
         l.addActions([self.act_edit_text, self.act_rasterize_text])
+        l.addActions([self.act_layer_style, self.act_clear_style])
         mk = l.addMenu("Layer &Mask")
         mk.addActions([self.act_mask_reveal, self.act_mask_hide])
         mk.addSeparator()
@@ -1169,6 +1174,7 @@ class MainWindow(QMainWindow):
             self.act_mask_edit.setChecked(d.editing_mask)
             for a in (self.act_edit_text, self.act_rasterize_text):
                 a.setEnabled(d.layer.text is not None)
+            self.act_clear_style.setEnabled(d.layer.has_effects)
             self.act_mask_disable.setChecked(has_mask and not d.layer.mask_enabled)
         for a in self.theme_actions.values():
             a.setEnabled(True)
@@ -1847,6 +1853,28 @@ class MainWindow(QMainWindow):
             v._cancel_preview()
 
     @_need_doc
+    def layer_style(self, first=None, index=None):
+        """Layer > Layer Style: add or change the active layer's effects, previewed on the canvas."""
+        d = self.doc
+        if d is None:
+            return
+        self.layers._settle()
+        if index is not None:
+            d.set_active(index)
+        l = d.layer
+        orig = fxlib.copy_effects(l.effects)
+        dd = dlg.LayerStyleDialog(self, orig, first)
+
+        def show(effects):
+            l.effects = fxlib.copy_effects(orig if effects is None else effects)
+            d.changed.emit(QRect())
+        dd.preview.connect(show)
+        ok = dd.exec() == dlg.QDialog.Accepted
+        l.effects = orig
+        if ok:
+            d.set_effects(dd.effects())
+        d.changed.emit(QRect())
+
     def edit_text(self, index=None):
         """Type into a text layer on the canvas (all of its text selected)."""
         d = self.doc

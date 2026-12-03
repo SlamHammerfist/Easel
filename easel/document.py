@@ -3,6 +3,7 @@ import numpy as np
 from PySide6.QtCore import QObject, QPoint, QPointF, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import QBitmap, QColor, QImage, QPainter, QPainterPath, QRegion, QTransform
 
+from . import fx as fxlib
 from . import text as textlib
 from .imageops import LAYER_FORMAT
 
@@ -42,7 +43,7 @@ def new_mask(w, h, reveal=True):
 
 class Layer:
     def __init__(self, name, image, visible=True, opacity=1.0, blend="normal", locked=False,
-                 mask=None, mask_enabled=True, edit_mask=False, text=None):
+                 mask=None, mask_enabled=True, edit_mask=False, text=None, effects=None):
         self.name = name
         self.image = image
         self.visible = visible
@@ -53,12 +54,16 @@ class Layer:
         self.mask_enabled = mask_enabled  # Shift+click on the mask thumbnail turns it off without deleting it
         self.edit_mask = edit_mask        # painting / filters go to the mask instead of the pixels
         self.text = text                  # editable text settings (see text.py) or None for a pixel layer
+        self.effects = effects            # layer style (see fx.py) or None
+        self._fx_cache = None             # (key, styled image of the whole canvas)
 
     def copy(self):
         # QImage copies share data until one side is painted on, so snapshots are cheap
-        return Layer(self.name, QImage(self.image), self.visible, self.opacity, self.blend, self.locked,
+        l = Layer(self.name, QImage(self.image), self.visible, self.opacity, self.blend, self.locked,
                      QImage(self.mask) if self.mask is not None else None, self.mask_enabled, self.edit_mask,
-                     textlib.copy_info(self.text))
+                     textlib.copy_info(self.text), fxlib.copy_effects(self.effects))
+        l._fx_cache = self._fx_cache      # still valid while the pixels, mask and style match its key
+        return l
 
     @property
     def editing_mask(self):
@@ -71,6 +76,27 @@ class Layer:
         """The layer's pixels with its mask applied."""
         m = self.active_mask()
         return self.image if m is None else apply_mask(self.image, m)
+
+    @property
+    def has_effects(self):
+        return fxlib.active(self.effects)
+
+    def styled_image(self, img=None, mask=None, rect=None):
+        """The layer as it's drawn: its pixels, masked, with its effects. With `img` / `mask` (a live
+        preview) only `rect` is worked out; otherwise the whole canvas, cached until something changes.
+        Returns (image, the rect of the canvas it covers)."""
+        full = img is None
+        img = self.image if full else img
+        mask = self.active_mask() if full else mask
+        size = QRect(0, 0, img.width(), img.height())
+        if not self.has_effects:
+            return (img if mask is None else apply_mask(img, mask)), size
+        if not full:
+            return render_effects(img, mask, self.effects, rect.intersected(size)), rect.intersected(size)
+        key = (img.cacheKey(), mask.cacheKey() if mask is not None else None, fxlib.to_json(self.effects))
+        if self._fx_cache is None or self._fx_cache[0] != key:
+            self._fx_cache = (key, render_effects(img, mask, self.effects, size))
+        return self._fx_cache[1], size
 
 
 class Document(QObject):
@@ -209,6 +235,10 @@ class Document(QObject):
         """Blend visible layers into an image. `override` = {layer index: QImage} for live previews.
         With `target`, only `rect` of target is redrawn."""
         rect = (rect or self.rect).intersected(self.rect)
+        # effects reach past the layer's pixels, so a change shows that far away too
+        grow = max((fxlib.reach(l.effects) for l in self.layers if l.visible or not skip_hidden), default=0)
+        if grow:
+            rect = rect.adjusted(-grow, -grow, grow, grow).intersected(self.rect)
         if target is None:
             target = new_image(self.width, self.height)
         p = QPainter(target)
@@ -230,7 +260,14 @@ class Document(QObject):
                 continue
             p.setCompositionMode(BLEND_QT.get(l.blend, QPainter.CompositionMode_SourceOver))
             p.setOpacity(l.opacity)
-            if mask is not None:
+            if l.has_effects:
+                if ov is None:
+                    styled, at = l.styled_image()
+                    p.drawImage(rect.topLeft(), styled, rect)
+                else:
+                    styled, at = l.styled_image(img, mask, rect)
+                    p.drawImage(at.topLeft(), styled)
+            elif mask is not None:
                 p.drawImage(rect.topLeft(), apply_mask(img.copy(rect), mask.copy(rect)))
             else:
                 p.drawImage(rect.topLeft(), img, rect)
@@ -315,6 +352,18 @@ class Document(QObject):
         self.layers_changed.emit()
         self.changed.emit(QRect())
 
+    def set_effects(self, effects, index=None, label="Layer Style"):
+        """Give a layer a new style (None removes it)."""
+        index = self.active if index is None else index
+        l = self.layers[index]
+        effects = fxlib.copy_effects(effects) if fxlib.active(effects) else None
+        if effects == l.effects:
+            return
+        self.checkpoint(label)
+        l.effects = effects
+        self.layers_changed.emit()
+        self.changed.emit(QRect())
+
     def end_prop_edit(self):
         self._last_prop = None
 
@@ -328,7 +377,7 @@ class Document(QObject):
         if top.visible:
             p.setCompositionMode(BLEND_QT.get(top.blend))
             p.setOpacity(top.opacity)
-            p.drawImage(0, 0, top.masked_image())
+            p.drawImage(0, 0, top.styled_image()[0])
         p.end()
         below.image = img
         below.text = None
@@ -758,5 +807,31 @@ def transform_mask(mask, transform, smooth=True):
     p.setRenderHint(QPainter.SmoothPixmapTransform, smooth)
     p.setTransform(transform)
     p.drawImage(0, 0, mask)
+    p.end()
+    return out
+
+
+def render_effects(img, mask, effects, rect):
+    """`rect` of a layer (pixels `img`, optional `mask`) drawn with its effects, as a QImage of that size."""
+    from .imageops import bbox, to_array, to_qimage
+    out = new_image(rect.width(), rect.height())
+    if rect.isEmpty():
+        return out
+    r = fxlib.reach(effects)
+    area = rect.adjusted(-r, -r, r, r).intersected(QRect(0, 0, img.width(), img.height()))
+    piece = img.copy(area)
+    if mask is not None:
+        piece = apply_mask(piece, mask.copy(area))
+    arr = to_array(piece)
+    b = bbox(arr[..., 3] > 0)
+    if b is None:
+        return out
+    # work only on the layer's content and the effects around it
+    x0, y0 = max(0, b[0] - r), max(0, b[1] - r)
+    x1, y1 = min(arr.shape[1], b[0] + b[2] + r), min(arr.shape[0], b[1] + b[3] + r)
+    styled = fxlib.render(arr[y0:y1, x0:x1], effects)
+    p = QPainter(out)
+    p.setCompositionMode(QPainter.CompositionMode_Source)
+    p.drawImage(area.x() + x0 - rect.x(), area.y() + y0 - rect.y(), to_qimage(styled))
     p.end()
     return out

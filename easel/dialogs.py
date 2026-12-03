@@ -793,3 +793,168 @@ class ColorRangeDialog(QDialog):
     def result(self):
         """((h, w) bool mask, mode)"""
         return self._weights(self.arr) >= 0.5, self.mode.currentData()
+
+
+class _ColorButton(QPushButton):
+    """A button showing a colour; clicking it opens the colour picker."""
+    changed = Signal(str)
+
+    def __init__(self, color, title):
+        super().__init__()
+        self.title = title
+        self.setFixedSize(64, 26)
+        self.set_color(color)
+        self.clicked.connect(self._choose)
+
+    def set_color(self, color):
+        self.color = QColor(color).name()
+        pm = QPixmap(46, 14)
+        pm.fill(QColor(self.color))
+        p = QPainter(pm)
+        p.setPen(QColor(0, 0, 0, 90))
+        p.drawRect(0, 0, 45, 13)
+        p.end()
+        self.setIcon(pm)
+        self.setIconSize(pm.size())
+        self.setToolTip(self.color)
+
+    def _choose(self):
+        from PySide6.QtWidgets import QColorDialog
+        c = QColorDialog.getColor(QColor(self.color), self, self.title)
+        if c.isValid():
+            self.set_color(c.name())
+            self.changed.emit(self.color)
+
+
+class LayerStyleDialog(QDialog):
+    """Layer > Layer Style: drop shadow, outer glow, stroke and colour overlay, previewed live through
+    `preview(effects)` (None while Preview is off, to show the layer as it was)."""
+    preview = Signal(object)
+
+    # (key, label, kind, lo, hi, suffix) per effect; kinds: color, pct (0..1 stored), int, combo
+    FIELDS = {
+        "drop_shadow": [("color", "Colour", "color"), ("opacity", "Opacity", "pct", 0, 100, " %"),
+                        ("angle", "Angle", "int", -180, 180, "°"), ("distance", "Distance", "int", 0, 250, " px"),
+                        ("spread", "Spread", "int", 0, 100, " %"), ("size", "Size", "int", 0, 250, " px")],
+        "outer_glow": [("color", "Colour", "color"), ("opacity", "Opacity", "pct", 0, 100, " %"),
+                       ("spread", "Spread", "int", 0, 100, " %"), ("size", "Size", "int", 0, 250, " px")],
+        "stroke": [("size", "Size", "int", 1, 250, " px"),
+                   ("position", "Position", "combo", [("outside", "Outside"), ("inside", "Inside"),
+                                                     ("center", "Centre")]),
+                   ("color", "Colour", "color"), ("opacity", "Opacity", "pct", 0, 100, " %")],
+        "color_overlay": [("color", "Colour", "color"), ("opacity", "Opacity", "pct", 0, 100, " %")],
+    }
+
+    def __init__(self, parent, effects=None, first=None):
+        from PySide6.QtWidgets import QListWidget, QListWidgetItem, QStackedWidget
+        from . import fx as fxlib
+        super().__init__(parent)
+        self.setWindowTitle("Layer Style")
+        self.fxlib = fxlib
+        self.fx = fxlib.normalized(effects) if effects is not None else fxlib.default_effects()
+        self.widgets = {k: {} for k in fxlib.EFFECTS}
+        self._loading = True
+        self.list = QListWidget()
+        self.list.setFixedWidth(170)
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.pages = QStackedWidget()
+        for k in fxlib.EFFECTS:
+            it = QListWidgetItem(fxlib.LABELS[k])
+            it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Checked if self.fx[k]["on"] else Qt.Unchecked)
+            self.list.addItem(it)
+            self.pages.addWidget(self._page(k))
+        self.list.currentRowChanged.connect(self.pages.setCurrentIndex)
+        self.list.itemChanged.connect(self._checked)
+        start = fxlib.EFFECTS.index(first) if first in fxlib.EFFECTS else \
+            next((i for i, k in enumerate(fxlib.EFFECTS) if self.fx[k]["on"]), 0)
+        self.list.setCurrentRow(start)
+        body = QHBoxLayout()
+        body.addWidget(self.list)
+        body.addWidget(self.pages, 1)
+        lay = QVBoxLayout(self)
+        lay.addLayout(body)
+        bottom = QHBoxLayout()
+        self.show_preview = QCheckBox("Preview")
+        self.show_preview.setChecked(True)
+        self.show_preview.toggled.connect(self._schedule)
+        clear = QPushButton("Clear All")
+        clear.setToolTip("Turn every effect off")
+        clear.clicked.connect(self._clear)
+        bottom.addWidget(self.show_preview)
+        bottom.addStretch(1)
+        bottom.addWidget(clear)
+        lay.addLayout(bottom)
+        lay.addWidget(_buttons(self))
+        self.setMinimumWidth(560)
+        self.timer = QTimer(self, singleShot=True, interval=60, timeout=self._emit)
+        self._loading = False
+
+    def _page(self, k):
+        w = QWidget()
+        form = QFormLayout(w)
+        for spec in self.FIELDS[k]:
+            key, label, kind = spec[:3]
+            val = self.fx[k][key]
+            if kind == "color":
+                c = _ColorButton(val, f"{self.fxlib.LABELS[k]} Colour")
+                c.changed.connect(lambda v, k=k, key=key: self._set(k, key, v))
+                form.addRow(label + ":", c)
+            elif kind == "combo":
+                c = QComboBox()
+                for data, text in spec[3]:
+                    c.addItem(text, data)
+                c.setCurrentIndex(max(0, c.findData(val)))
+                c.currentIndexChanged.connect(lambda _i, c=c, k=k, key=key: self._set(k, key, c.currentData()))
+                form.addRow(label + ":", c)
+            else:
+                lo, hi, suffix = spec[3:6]
+                row = QHBoxLayout()
+                sl = QSlider(Qt.Horizontal)
+                sl.setRange(lo, hi)
+                sp = QSpinBox()
+                sp.setRange(lo, hi)
+                sp.setSuffix(suffix)
+                sp.setFixedWidth(84)
+                v = round(val * 100) if kind == "pct" else int(val)
+                sl.setValue(v)
+                sp.setValue(v)
+                sl.valueChanged.connect(sp.setValue)
+                sp.valueChanged.connect(sl.setValue)
+                sp.valueChanged.connect(lambda v, k=k, key=key, pct=kind == "pct":
+                                        self._set(k, key, v / 100.0 if pct else int(v)))
+                row.addWidget(sl, 1)
+                row.addWidget(sp)
+                c = sp
+                form.addRow(label + ":", row)
+            self.widgets[k][key] = c
+        return w
+
+    def _set(self, k, key, value):
+        if self._loading:
+            return
+        self.fx[k][key] = value
+        if not self.fx[k]["on"]:              # changing a setting turns its effect on
+            self.list.item(self.fxlib.EFFECTS.index(k)).setCheckState(Qt.Checked)
+        self._schedule()
+
+    def _checked(self, item):
+        k = self.fxlib.EFFECTS[self.list.row(item)]
+        self.fx[k]["on"] = item.checkState() == Qt.Checked
+        if not self._loading:
+            self.list.setCurrentItem(item)
+            self._schedule()
+
+    def _clear(self):
+        for i in range(self.list.count()):
+            self.list.item(i).setCheckState(Qt.Unchecked)
+
+    def _schedule(self, *a):
+        self.timer.start()
+
+    def _emit(self):
+        self.preview.emit(self.fxlib.copy_effects(self.fx) if self.show_preview.isChecked() else None)
+
+    def effects(self):
+        """The chosen style, or None when every effect is off."""
+        return self.fxlib.copy_effects(self.fx) if self.fxlib.active(self.fx) else None

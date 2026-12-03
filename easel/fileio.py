@@ -9,6 +9,7 @@ from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
 from PySide6.QtGui import QImage, QImageReader, QPainter
 
 from .document import BLEND_ORA, ORA_BLEND, Document, Layer, new_image, new_mask
+from . import fx as fxlib
 from . import text as textlib
 from .imageops import LAYER_FORMAT
 
@@ -69,6 +70,7 @@ EASEL_NS = "https://github.com/SlamHammerfist/Easel/ora"
 ET.register_namespace("easel", EASEL_NS)
 MASK_ATTR, MASK_ON_ATTR = f"{{{EASEL_NS}}}mask", f"{{{EASEL_NS}}}mask-enabled"
 TEXT_ATTR = f"{{{EASEL_NS}}}text"     # a text layer's settings as JSON (other programs see its pixels)
+FX_ATTR = f"{{{EASEL_NS}}}effects"   # the layer style as JSON (other programs show the layer without it)
 
 def _png_bytes(img):
     ba = QByteArray()
@@ -101,6 +103,8 @@ def save_ora(doc, path):
                 attrs[MASK_ON_ATTR] = "true" if l.mask_enabled else "false"
             if l.text is not None:
                 attrs[TEXT_ATTR] = json.dumps(textlib.to_json(l.text), ensure_ascii=False)
+            if l.has_effects:
+                attrs[FX_ATTR] = fxlib.to_json(l.effects)
             ET.SubElement(stack, "layer", attrs)
         z.writestr("stack.xml", ET.tostring(root, encoding="utf-8", xml_declaration=True))
         merged = doc.flattened()
@@ -154,6 +158,12 @@ def load_ora(path):
                             layer.text = textlib.from_json(json.loads(tj))
                         except (ValueError, TypeError, KeyError):
                             layer.text = None     # unreadable: keep it as a pixel layer
+                    fj = el.get(FX_ATTR)
+                    if fj:
+                        try:
+                            layer.effects = fxlib.from_json(fj)
+                        except (ValueError, TypeError, AttributeError):
+                            layer.effects = None
                     layers.append(layer)
         top = root.find("stack")
         walk(top if top is not None else [])
