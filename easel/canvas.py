@@ -338,15 +338,23 @@ class CanvasView(QAbstractScrollArea):
         if not vis.isEmpty():
             src = QRectF((vis.left() - o.x()) / self.zoom, (vis.top() - o.y()) / self.zoom,
                          vis.width() / self.zoom, vis.height() / self.zoom)
-            p.setRenderHint(QPainter.SmoothPixmapTransform, self.zoom < 1)
-            if self.zoom >= 1:
-                # whole source pixels so pixel edges line up exactly
-                s = src.toAlignedRect().intersected(self.doc.rect)
-                tgt = QRectF(o.x() + s.x() * self.zoom, o.y() + s.y() * self.zoom, s.width() * self.zoom,
-                             s.height() * self.zoom)
-                p.drawImage(tgt, self.comp, QRectF(s))
-            else:
+            z = self.zoom
+            if z < 1:
+                # zoomed out: a properly downscaled copy (averages pixels instead of skipping them), made
+                # once per change of the image or zoom
+                img = self._scaled_comp(z)
+                dpr = img.devicePixelRatio()
+                p.drawImage(vis, img, QRectF((vis.left() - o.x()) * dpr, (vis.top() - o.y()) * dpr,
+                                             vis.width() * dpr, vis.height() * dpr))
+            elif z < 3 and abs(z - round(z)) > 1e-6:
+                # in-between zooms (105%, 150%…): nearest-pixel would make some pixels wider than others
+                p.setRenderHint(QPainter.SmoothPixmapTransform, True)
                 p.drawImage(vis, self.comp, src)
+            else:
+                # exact multiples and close-ups: crisp, whole source pixels so pixel edges line up exactly
+                s = src.toAlignedRect().intersected(self.doc.rect)
+                tgt = QRectF(o.x() + s.x() * z, o.y() + s.y() * z, s.width() * z, s.height() * z)
+                p.drawImage(tgt, self.comp, QRectF(s))
         p.setRenderHint(QPainter.SmoothPixmapTransform, False)
         ed = self.text_edit
         if ed is not None and ed.index is None and ed.text:
@@ -358,6 +366,20 @@ class CanvasView(QAbstractScrollArea):
             self._paint_grid(p, vis, o)
         self._paint_overlays(p)
         p.end()
+
+    def _scaled_comp(self, z):
+        """The composite smoothly scaled to the zoom (at the screen's pixel density), cached."""
+        dpr = self.viewport().devicePixelRatioF()
+        key = (self.comp.cacheKey(), round(z, 6), dpr)
+        cached = getattr(self, "_scaled_cache", None)
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        w = max(1, round(self.doc.width * z * dpr))
+        h = max(1, round(self.doc.height * z * dpr))
+        img = self.comp.scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        img.setDevicePixelRatio(dpr)
+        self._scaled_cache = (key, img)
+        return img
 
     def _paint_grid(self, p, vis, o):
         p.setPen(QPen(QColor(128, 128, 128, 60), 1))

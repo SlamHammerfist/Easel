@@ -147,6 +147,7 @@ existing installs take the full installer instead.
 .\.venv\Scripts\python tests\heal_test.py          # spot healing, background and magic erasers
 .\.venv\Scripts\python tests\select_test.py        # polygonal lasso, quick selection, colour range
 .\.venv\Scripts\python tests\shapes_test.py        # rounded rectangle, polygon, star, custom shapes
+.\.venv\Scripts\python tests\view_test.py          # how the canvas draws the image at each zoom
 .\.venv\Scripts\python tests\updater_test.py       # update checks and downloads, against a local fake GitHub
 .\.venv\Scripts\python tests\update_apply_test.py  # the real update helper on a copy of dist\EaselApp
 ```
