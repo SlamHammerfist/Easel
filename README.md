@@ -68,7 +68,11 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
 - Move (V), Rectangular / Elliptical Marquee (M), Lasso (L), Magic Wand (W, tolerance, contiguous,
   sample all layers), Crop (C)
 - Brush and Pencil (B), Clone Stamp (S), Eraser (E), Paint Bucket and Gradient (G: linear, radial,
-  reflected, angle), Text (T), Rectangle / Ellipse / Line / Arrow (U), Eyedropper (I), Hand (H / Space), Zoom (Z)
+  reflected, angle), Text (T), Eyedropper (I), Hand (H / Space), Zoom (Z)
+- Shapes (U): Rectangle, Rounded Rectangle (corner radius), Ellipse, Polygon (3–64 sides), Star (points and
+  indent), Line, Arrow and **Custom Shape** (heart, speech bubble, check mark, cross, plus, block arrow,
+  lightning bolt, cloud, drop, banner). Outline, fill or both; Shift keeps the proportions even, Alt while
+  dragging draws from the centre
 - Retouching by painting: Blur / Sharpen / Smudge (R) and Dodge / Burn / Sponge (O), with a strength setting,
   a tonal range for Dodge and Burn, and Saturate / Desaturate for Sponge. Alt swaps Dodge and Burn
 - **Spot Healing Brush** (J): paint over a blemish or speck and it blends away when you let go, using texture
@@ -142,6 +146,7 @@ existing installs take the full installer instead.
 .\.venv\Scripts\python tests\retouch_test.py       # blur, sharpen, smudge, dodge, burn, sponge
 .\.venv\Scripts\python tests\heal_test.py          # spot healing, background and magic erasers
 .\.venv\Scripts\python tests\select_test.py        # polygonal lasso, quick selection, colour range
+.\.venv\Scripts\python tests\shapes_test.py        # rounded rectangle, polygon, star, custom shapes
 .\.venv\Scripts\python tests\updater_test.py       # update checks and downloads, against a local fake GitHub
 .\.venv\Scripts\python tests\update_apply_test.py  # the real update helper on a copy of dist\EaselApp
 ```

@@ -250,6 +250,15 @@ def _draw_tool(name, p, c):
         p.drawRoundedRect(QRectF(4, 5, 16, 14), 1.5, 1.5)
     elif name == "ellipse":
         p.drawEllipse(QRectF(3.5, 5, 17, 14))
+    elif name == "round_rect":
+        p.drawRoundedRect(QRectF(4, 5, 16, 14), 4.5, 4.5)
+    elif name in ("polygon", "star", "custom"):
+        from .shapes import shape_path
+        if name == "custom":
+            path = shape_path("custom", QRectF(3.5, 4, 17, 16), custom="heart")
+        else:
+            path = shape_path(name, QRectF(3, 3, 18, 18), sides=6, points=5, inner=0.45)
+        p.drawPath(path)
     elif name == "line":
         p.drawLine(QPointF(4, 20), QPointF(20, 4))
     elif name == "arrow":
@@ -283,7 +292,7 @@ def _draw_tool(name, p, c):
 
 TOOL_ICONS = {"move", "rect_select", "ellipse_select", "lasso", "poly_lasso", "quick_select", "wand", "crop", "eyedropper", "brush",
               "pencil", "eraser", "fill", "gradient", "clone", "smudge", "blur", "sharpen", "dodge",
-              "burn", "sponge", "bg_eraser", "magic_eraser", "heal", "text", "rect",
+              "burn", "sponge", "bg_eraser", "magic_eraser", "heal", "text", "rect", "round_rect", "polygon", "star", "custom",
               "ellipse", "line", "arrow", "zoom", "hand", "mask"}
 
 

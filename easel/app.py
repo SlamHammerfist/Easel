@@ -6,7 +6,7 @@ import time
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSettings, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import (
     QAction, QActionGroup, QColor, QDesktopServices, QFont, QGuiApplication, QImage, QKeySequence, QPainter,
-    QTransform,
+    QIcon, QPixmap, QTransform,
 )
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QColorDialog, QComboBox, QFileDialog, QFontComboBox, QFrame, QHBoxLayout, QInputDialog, QLabel, QListWidget,
@@ -23,6 +23,7 @@ from . import text as textlib
 from .log import log, log_dir
 from .canvas import PAINT_TOOLS, SHAPE_TOOLS, CanvasView, ToolOptions
 from .retouch import STRENGTH_TOOLS
+from . import shapes as shapelib
 from .chrome import FloatPanel, ToolGroupButton, icon_file
 from .document import Document, mask_to_path, new_image, rect_path
 from .icons import app_icon, icon
@@ -58,21 +59,25 @@ TOOLS = {
     "gradient": ("Gradient", "Drag to draw a gradient (G). Shift snaps to 45°"),
     "text": ("Text", "Click to add text on a new layer (T)"),
     "rect": ("Rectangle", "Draw a rectangle (U). Shift makes a square"),
+    "round_rect": ("Rounded Rectangle", "Draw a rectangle with rounded corners (U). Shift makes a square"),
     "ellipse": ("Ellipse", "Draw an ellipse (U). Shift makes a circle"),
+    "polygon": ("Polygon", "Draw a regular polygon (U). Shift keeps it even, Alt draws from the centre"),
+    "star": ("Star", "Draw a star (U). Shift keeps it even, Alt draws from the centre"),
     "line": ("Line", "Draw a line (U). Shift snaps to 45°"),
     "arrow": ("Arrow", "Draw an arrow (U)"),
+    "custom": ("Custom Shape", "Draw a shape from the set: heart, speech bubble, check mark… (U)"),
     "hand": ("Hand", "Scroll by dragging (H, or hold Space)"),
     "zoom": ("Zoom", "Click to zoom in, Alt+click to zoom out (Z)"),
 }
 TOOL_GROUPS = [["move"], None, ["rect_select", "ellipse_select"], ["lasso", "poly_lasso"], ["wand", "quick_select"], ["crop"], None,
                ["brush", "pencil"], ["heal"], ["clone"], ["eraser", "bg_eraser", "magic_eraser"], ["fill", "gradient"],
                ["blur", "sharpen", "smudge"], ["dodge", "burn", "sponge"], None,
-               ["text"], ["rect", "ellipse", "line", "arrow"], ["eyedropper"], None, ["hand"], ["zoom"]]
+               ["text"], ["rect", "round_rect", "ellipse", "polygon", "star", "line", "arrow", "custom"], ["eyedropper"], None, ["hand"], ["zoom"]]
 TOOL_KEYS = {"V": ["move"], "M": ["rect_select", "ellipse_select"], "L": ["lasso", "poly_lasso"], "W": ["wand", "quick_select"], "C": ["crop"],
              "I": ["eyedropper"], "B": ["brush", "pencil"], "S": ["clone"], "E": ["eraser", "bg_eraser", "magic_eraser"],
              "J": ["heal"],
              "R": ["blur", "sharpen", "smudge"], "O": ["dodge", "burn", "sponge"],
-             "G": ["fill", "gradient"], "T": ["text"], "U": ["rect", "ellipse", "line", "arrow"], "H": ["hand"],
+             "G": ["fill", "gradient"], "T": ["text"], "U": ["rect", "round_rect", "ellipse", "polygon", "star", "line", "arrow", "custom"], "H": ["hand"],
              "Z": ["zoom"]}
 
 ADJUSTMENTS = {
@@ -179,6 +184,17 @@ class WelcomePage(QWidget):
                 f" background:{t['accent'] if primary else t['base']}; color:{t['accent_text'] if primary else t['text']};"
                 f" border:1px solid {t['accent'] if primary else t['border']}; }}"
                 f"QPushButton:hover {{ background:{t['checked_fg'] if primary else t['hover']}; }}")
+
+
+def _shape_icon(key):
+    from .theme import current
+    pm = QPixmap(36, 36)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.fillPath(shapelib.shape_path("custom", QRectF(3, 3, 30, 30), custom=key), QColor(current["icon"]))
+    p.end()
+    return QIcon(pm)
 
 
 class MainWindow(QMainWindow):
@@ -950,7 +966,24 @@ class MainWindow(QMainWindow):
             spin("Opacity", 1, 100, o.opacity * 100, "%", lambda v: o.set(opacity=v / 100))
             check("Foreground to transparent", o.gradient_transparent, lambda v: o.set(gradient_transparent=v))
         elif tool in SHAPE_TOOLS:
-            if tool in ("rect", "ellipse"):
+            if tool == "custom":
+                bar.addWidget(QLabel("Shape"))
+                c = QComboBox()
+                c.setIconSize(QSize(18, 18))
+                for key, label in shapelib.CUSTOM_SHAPES:
+                    c.addItem(_shape_icon(key), label, key)
+                c.setCurrentIndex(max(0, c.findData(o.custom_shape)))
+                c.currentIndexChanged.connect(lambda i, c=c: o.set(custom_shape=c.currentData()))
+                bar.addWidget(c)
+            elif tool == "round_rect":
+                spin("Radius", 0, 1000, o.corner_radius, " px", lambda v: o.set(corner_radius=v))
+            elif tool == "polygon":
+                spin("Sides", 3, 64, o.sides, "", lambda v: o.set(sides=v), width=60)
+            elif tool == "star":
+                spin("Points", 3, 64, o.star_points, "", lambda v: o.set(star_points=v), width=60)
+                spin("Indent", 5, 95, round((1 - o.star_inner) * 100), "%",
+                     lambda v: o.set(star_inner=1 - v / 100), width=70)
+            if tool not in ("line", "arrow"):
                 c = QComboBox()
                 for key, label in (("stroke", "Outline"), ("fill", "Fill"), ("both", "Fill + outline (bg colour)")):
                     c.addItem(label, key)
@@ -1012,7 +1045,9 @@ class MainWindow(QMainWindow):
                          ("show_controls", bool), ("keep_aspect", bool), ("text_family", str),
                          ("text_size", int), ("text_bold", bool), ("text_italic", bool), ("text_align", str),
                          ("text_aa", bool), ("strength", float), ("tone", str), ("sponge", str),
-                         ("bg_sampling", str), ("bg_limits", str), ("bg_tolerance", int), ("protect_fg", bool)):
+                         ("bg_sampling", str), ("bg_limits", str), ("bg_tolerance", int), ("protect_fg", bool),
+                         ("corner_radius", int), ("sides", int), ("star_points", int), ("star_inner", float),
+                         ("custom_shape", str)):
             v = s.value("tools/" + key)
             if v is not None:
                 try:
@@ -1029,7 +1064,8 @@ class MainWindow(QMainWindow):
         for key in ("size", "hardness", "opacity", "tolerance", "contiguous", "sample_merged", "line_width",
                     "shape_mode", "gradient", "gradient_transparent", "antialias", "show_controls",
                     "keep_aspect", "text_family", "text_size", "text_bold", "text_italic", "text_align", "text_aa",
-                    "strength", "tone", "sponge", "bg_sampling", "bg_limits", "bg_tolerance", "protect_fg"):
+                    "strength", "tone", "sponge", "bg_sampling", "bg_limits", "bg_tolerance", "protect_fg",
+                    "corner_radius", "sides", "star_points", "star_inner", "custom_shape"):
             self.settings.setValue("tools/" + key, getattr(o, key))
         self.settings.setValue("tools/primary", o.primary.name())
         self.settings.setValue("tools/secondary", o.secondary.name())

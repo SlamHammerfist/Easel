@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QAbstractScrollArea
 from .retouch import LABELS as RETOUCH_LABELS, RETOUCH_TOOLS, STRENGTH_TOOLS, RetouchStroke
 from .heal import spot_heal
 from .selecttools import QuickSelect
+from . import shapes as shapelib
 from . import imageops as ops
 from . import text as textlib
 from . import theme
@@ -22,7 +23,7 @@ from .imageops import LAYER_FORMAT
 
 PAINT_TOOLS = ("brush", "pencil", "eraser", "clone", "heal") + RETOUCH_TOOLS
 SIZE_TOOLS = PAINT_TOOLS + ("quick_select",)
-SHAPE_TOOLS = ("rect", "ellipse", "line", "arrow")
+SHAPE_TOOLS = ("rect", "round_rect", "ellipse", "polygon", "star", "line", "arrow", "custom")
 SELECT_TOOLS = ("rect_select", "ellipse_select", "lasso", "wand")
 ZOOM_STEPS = [0.02, 0.03, 0.05, 0.0833, 0.125, 0.1667, 0.25, 0.333, 0.5, 0.667, 1, 1.5, 2, 3, 4, 5, 6, 8, 12,
               16, 24, 32, 48, 64]
@@ -61,6 +62,11 @@ class ToolOptions(QObject):
         self.strength = 0.5             # retouch brushes (blur, sharpen, smudge, dodge, burn, sponge)
         self.tone = "midtones"          # dodge / burn: shadows | midtones | highlights
         self.sponge = "desaturate"      # sponge: desaturate | saturate
+        self.corner_radius = 20          # rounded rectangle
+        self.sides = 6                   # polygon
+        self.star_points = 5
+        self.star_inner = 0.5            # star: inner radius as a share of the outer one
+        self.custom_shape = "heart"
         self.bg_sampling = "continuous"  # background eraser: continuous | once
         self.bg_limits = "contiguous"    # background eraser: contiguous | discontiguous
         self.bg_tolerance = 50
@@ -852,6 +858,7 @@ class CanvasView(QAbstractScrollArea):
         elif kind == "shape":
             d["end"] = pt
             d["shift"] = shift
+            d["centre"] = bool(e.modifiers() & Qt.AltModifier)
             self._preview_shape()
         elif kind == "move":
             delta = pt - d["start"]
@@ -899,8 +906,7 @@ class CanvasView(QAbstractScrollArea):
                 self._cancel_preview()
         elif kind == "shape":
             if self.override and QLineF(d["start"], d["end"]).length() >= 1:
-                self._commit(self.tool.capitalize() if self.tool != "rect" else "Rectangle",
-                             self.override[self.doc.active])
+                self._commit(shapelib.LABELS.get(self.tool, self.tool.capitalize()), self.override[self.doc.active])
             else:
                 self._cancel_preview()
         elif kind == "move":
@@ -1237,8 +1243,10 @@ class CanvasView(QAbstractScrollArea):
         self._set_preview(out)
 
     # ------------------------------------------------------------ shapes
-    def _shape_path(self, tool, a, b, constrain=False):
-        if constrain and tool in ("rect", "ellipse", "rect_select", "ellipse_select"):
+    def _shape_path(self, tool, a, b, constrain=False, centre=False):
+        if centre:
+            a = a - (b - a)          # Alt: the drag starts at the centre
+        if constrain and tool in shapelib.BOX_SHAPES + ("rect_select", "ellipse_select"):
             s = max(abs(b.x() - a.x()), abs(b.y() - a.y()))
             b = QPointF(a.x() + math.copysign(s, b.x() - a.x() or 1), a.y() + math.copysign(s, b.y() - a.y() or 1))
         path = QPainterPath()
@@ -1249,6 +1257,10 @@ class CanvasView(QAbstractScrollArea):
             path.addRect(r)
         elif tool in ("ellipse", "ellipse_select"):
             path.addEllipse(r)
+        elif tool in shapelib.BOX_SHAPES:
+            o = self.opts
+            path = shapelib.shape_path(tool, r, o.corner_radius, o.sides, o.star_points, o.star_inner,
+                                       o.custom_shape)
         return path
 
     def _preview_shape(self):
@@ -1285,7 +1297,7 @@ class CanvasView(QAbstractScrollArea):
             else:
                 p.drawLine(a, b)
         else:
-            path = self._shape_path(tool, a, b, shift)
+            path = self._shape_path(tool, a, b, shift, d.get("centre", False))
             if o.shape_mode in ("fill", "both"):
                 p.fillPath(path, o.primary)
             if o.shape_mode in ("stroke", "both"):
