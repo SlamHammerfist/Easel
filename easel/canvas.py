@@ -1,12 +1,15 @@
 """The canvas: shows a document zoomed and scrolled, and runs the painting / selection tools."""
 import math
+import random
+import time
 
 import numpy as np
 
 from PySide6.QtCore import QEvent, QLineF, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal, QObject
 from PySide6.QtGui import (
     QBrush, QColor, QCursor, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF,
-    QRadialGradient, QConicalGradient, QGuiApplication, QTransform, QPainterPathStroker,
+    QRadialGradient, QConicalGradient, QGuiApplication, QTransform, QPainterPathStroker, QInputDevice,
+    QTabletEvent,
 )
 from PySide6.QtWidgets import QAbstractScrollArea, QWidget
 
@@ -15,6 +18,8 @@ from .heal import spot_heal
 from .selecttools import QuickSelect
 from . import shapes as shapelib
 from . import paths as pathlib
+from . import brushes
+from .brushes import brush_tip
 from . import imageops as ops
 from . import text as textlib
 from . import theme
@@ -209,6 +214,8 @@ class ToolOptions(QObject):
         self.bg_tolerance = 50
         self.protect_fg = False          # background eraser: never erase the foreground colour
         self.pen_auto = True             # Pen: click a curve to add a point, click a point to delete it
+        for k, v in brushes.DEFAULTS.items():   # brush shape and pen pressure (see brushes.py)
+            setattr(self, k, v)
 
     def set(self, **kw):
         for k, v in kw.items():
@@ -231,46 +238,6 @@ class ToolOptions(QObject):
         self.colors_changed.emit()
 
 
-_tip_cache = {}
-
-
-def brush_tip(diameter, hardness, color, aliased=False):
-    """A round brush dab (premultiplied ARGB)."""
-    key = (round(diameter, 1), round(hardness, 2), color.rgba(), aliased)
-    tip = _tip_cache.get(key)
-    if tip is not None:
-        return tip
-    if len(_tip_cache) > 64:
-        _tip_cache.clear()
-    d = max(1, int(math.ceil(diameter)) + 2)
-    tip = QImage(d, d, LAYER_FORMAT)
-    tip.fill(Qt.transparent)
-    p = QPainter(tip)
-    c = QPointF(d / 2, d / 2)
-    r = diameter / 2
-    if aliased:
-        p.setPen(Qt.NoPen)
-        p.setBrush(color)
-        if diameter <= 1.5:
-            p.fillRect(QRectF(c.x() - 0.5, c.y() - 0.5, 1, 1).toAlignedRect(), color)
-        else:
-            p.drawEllipse(QRectF(c.x() - r, c.y() - r, 2 * r, 2 * r).toAlignedRect())
-    else:
-        p.setRenderHint(QPainter.Antialiasing)
-        g = QRadialGradient(c, max(0.5, r))
-        g.setColorAt(0, color)
-        g.setColorAt(min(0.999, max(0.0, hardness)), color)
-        edge = QColor(color)
-        edge.setAlpha(0)
-        g.setColorAt(1, edge)
-        p.setPen(Qt.NoPen)
-        p.setBrush(QBrush(g))
-        p.drawEllipse(c, max(0.5, r), max(0.5, r))
-    p.end()
-    _tip_cache[key] = tip
-    return tip
-
-
 class CanvasView(QAbstractScrollArea):
     zoom_changed = Signal(float)
     cursor_info = Signal(str)
@@ -283,6 +250,9 @@ class CanvasView(QAbstractScrollArea):
         super().__init__()
         self.doc = doc
         self.opts = opts
+        self._pressure = 1.0          # pen pressure of the input being handled (1 for a mouse)
+        self._tablet_pressure = 1.0   # from the latest tablet event
+        self._tablet_time = -1.0
         self.prefs = prefs or ViewPrefs()
         self._snap_hits = []          # [("h", y) | ("v", x)]: what the drag in progress snapped to
         self._bounds_cache = {}       # image cacheKey -> its content's bounds (for snapping to layers)
@@ -845,10 +815,16 @@ class CanvasView(QAbstractScrollArea):
                 c = tr.map(QPointF(math.floor(self.mouse_doc.x()) + 0.5, math.floor(self.mouse_doc.y()) + 0.5))
             p.setRenderHint(QPainter.Antialiasing)
             p.setBrush(Qt.NoBrush)
-            p.setPen(QPen(QColor(0, 0, 0, 150), 1))
-            p.drawEllipse(c, r + 0.5, r + 0.5)
-            p.setPen(QPen(QColor(255, 255, 255, 200), 1))
-            p.drawEllipse(c, r - 0.5, r - 0.5)
+            o = self.opts
+            flat = brushes.shaped(self.tool) and o.roundness < 1.0
+            for rr, col in ((r + 0.5, QColor(0, 0, 0, 150)), (max(0.5, r - 0.5), QColor(255, 255, 255, 200))):
+                p.setPen(QPen(col, 1))
+                if flat:
+                    outline = QPainterPath()
+                    outline.addEllipse(QPointF(0, 0), rr, max(0.5, rr * o.roundness))
+                    p.drawPath(QTransform().translate(c.x(), c.y()).rotate(-o.angle).map(outline))
+                else:
+                    p.drawEllipse(c, rr, rr)
             if r < 6:
                 p.setPen(QPen(QColor(0, 0, 0, 160), 1))
                 p.drawLine(c + QPointF(-8, 0), c + QPointF(-3, 0))
@@ -1430,8 +1406,10 @@ class CanvasView(QAbstractScrollArea):
         d.set_layer_image(img)
         return True
 
-    def stroke_path(self, tool="brush", size=None):
-        """Paint along the active path with the Brush, Pencil or Eraser and its current settings."""
+    def stroke_path(self, tool="brush", size=None, simulate=False):
+        """Paint along the active path with the Brush, Pencil or Eraser and its current settings.
+
+        `simulate` tapers each shape at both ends, as if drawn with a pen (thin, full, thin)."""
         vp = self.doc.vpath
         lines = pathlib.polylines(vp) if vp is not None else []
         if not lines:
@@ -1443,28 +1421,42 @@ class CanvasView(QAbstractScrollArea):
             self.commit_text()
         if self.drag is not None:
             self._cancel_drag()
-        saved_tool, saved_size = self.tool, self.opts.size
+        o = self.opts
+        saved = self.tool, o.size, o.pressure_size
         self.tool = tool
         if size is not None:
-            self.opts.size = size         # just for this stroke (no `changed` signal)
+            o.size = size         # just for this stroke (no `changed` signal)
+        if simulate and not o.pressure_opacity:
+            o.pressure_size = True
         try:
             for k, (pts, closed) in enumerate(lines):
+                if simulate:      # short pieces, so the pressure can rise and fall along long straight lines
+                    fine = [pts[0]]
+                    for a, b in zip(pts, pts[1:]):
+                        n = max(1, int(QLineF(a, b).length() / 4))
+                        fine.extend(a + (b - a) * (i / n) for i in range(1, n + 1))
+                    pts = fine
+                cum = [0.0]
+                for a, b in zip(pts, pts[1:]):
+                    cum.append(cum[-1] + QLineF(a, b).length())
+                total = cum[-1] or 1.0
+                prs = [max(0.02, math.sin(math.pi * c / total)) if simulate else 1.0 for c in cum]
                 if k == 0:
-                    self._begin_stroke(pts[0], False)
+                    self._begin_stroke(pts[0], False, pressure=prs[0])
                 else:
                     d = self.drag
                     d["last"] = pts[0] if tool != "pencil" else QPointF(math.floor(pts[0].x()) + 0.5,
                                                                          math.floor(pts[0].y()) + 0.5)
                     d["residue"] = 0.0
-                    self._dab(d["last"])
-                for q in pts[1:]:
-                    self._stroke_to(q)
+                    d["p_last"] = prs[0]
+                    self._dab(d["last"], prs[0])
+                for q, pr in zip(pts[1:], prs[1:]):
+                    self._stroke_to(q, pressure=pr)
             d, self.drag = self.drag, None
             label = {"brush": "Stroke Path", "pencil": "Stroke Path", "eraser": "Erase Along Path"}[tool]
             self._commit(label, d["img"] if d else None)
         finally:
-            self.tool = saved_tool
-            self.opts.size = saved_size
+            self.tool, o.size, o.pressure_size = saved
             self._last_stroke_end = None
         return True
 
@@ -1623,8 +1615,28 @@ class CanvasView(QAbstractScrollArea):
             return
         super().keyReleaseEvent(e)
 
+    def _event_pressure(self, e):
+        """Pen pressure for a mouse event: Qt turns pen input into mouse events after the tablet event."""
+        if isinstance(e, QTabletEvent):
+            return e.pressure()
+        dev = e.pointingDevice()
+        if dev is not None and dev.type() in (QInputDevice.DeviceType.Stylus, QInputDevice.DeviceType.Airbrush):
+            return self._tablet_pressure
+        if e.source() != Qt.MouseEventNotSynthesized and time.monotonic() - self._tablet_time < 0.25:
+            return self._tablet_pressure
+        return 1.0
+
     def viewportEvent(self, e):
         et = e.type()
+        if et in (QEvent.TabletPress, QEvent.TabletMove, QEvent.TabletRelease):
+            # note the pressure, and let Qt turn it into the mouse event that does the painting
+            if et != QEvent.TabletRelease:
+                self._tablet_pressure = e.pressure()
+            self._tablet_time = time.monotonic()
+            e.ignore()
+            return False
+        if et in (QEvent.MouseButtonPress, QEvent.MouseMove):
+            self._pressure = self._event_pressure(e)
         if et == QEvent.MouseButtonPress:
             self._press(e)
             return True
@@ -1962,10 +1974,25 @@ class CanvasView(QAbstractScrollArea):
             self.opts.set_color(c, secondary)
 
     # ------------------------------------------------------------ brush strokes
-    def _begin_stroke(self, pt, line_from_last, alt=False):
+    def _stroke_color(self):
+        tool, o = self.tool, self.opts
+        if tool == "heal":
+            color = QColor(0, 0, 0)
+        elif tool != "eraser":
+            color = QColor(o.primary)
+        elif self.doc.editing_mask:
+            color = QColor(o.secondary)
+        else:
+            color = QColor(0, 0, 0)
+        color.setAlpha(255)
+        return color
+
+    def _begin_stroke(self, pt, line_from_last, alt=False, pressure=None):
         tool = self.tool
         if tool in RETOUCH_TOOLS:
             return self._begin_retouch(pt, line_from_last, alt)
+        if pressure is None:
+            pressure = self._pressure
         label = {"brush": "Brush", "pencil": "Pencil", "eraser": "Eraser", "clone": "Clone Stamp",
                  "heal": "Spot Healing Brush"}[tool]
         base = QImage(self.doc.target)
@@ -1973,15 +2000,18 @@ class CanvasView(QAbstractScrollArea):
         if tool == "pencil":
             pt = QPointF(math.floor(pt.x()) + 0.5, math.floor(pt.y()) + 0.5)
         self.drag = {"kind": "stroke", "label": label, "base": base, "stroke": stroke, "img": base.copy(),
-                     "last": pt, "residue": 0.0}
+                     "last": pt, "residue": 0.0, "p_last": pressure, "rng": random.Random(),
+                     "color": self._stroke_color()}
+        if brushes.uses_cap(self.opts, tool):
+            self.drag["capped"] = brushes.CappedStroke(self.doc.width, self.doc.height)
         if tool == "clone" and self.clone_offset is None:
             self.clone_offset = self.clone_src - pt
         last = getattr(self, "_last_stroke_end", None)
         if line_from_last and last is not None:
             self.drag["last"] = last
-            self._stroke_to(pt, first=True)
+            self._stroke_to(pt, first=True, pressure=pressure)
         else:
-            self._dab(pt)
+            self._dab(pt, pressure)
             self._apply_stroke(self._dab_rect(pt))
 
     def _begin_retouch(self, pt, line_from_last, alt=False):
@@ -2003,19 +2033,26 @@ class CanvasView(QAbstractScrollArea):
             self._apply_stroke(self._dab_rect(pt))
 
     def _dab_rect(self, pt):
-        r = self.opts.size / 2 + 2
+        r = brushes.reach(self.opts, self.tool)
         return QRectF(pt.x() - r, pt.y() - r, 2 * r, 2 * r).toAlignedRect()
 
-    def _dab(self, pt):
+    def _dab(self, pt, pressure=1.0):
         d = self.drag
         if "retouch" in d:
             d["retouch"].dab(pt.x(), pt.y(), d["invert"])
             return
         o = self.opts
         tool = self.tool
+        dia = brushes.diameter(o, tool, pressure)
+        aliased = tool == "pencil"
+        if "capped" in d:
+            al = brushes.tip_alpha(dia, 1.0 if aliased else o.hardness, aliased, o.angle, o.roundness)
+            x0, y0 = brushes.tip_origin(pt, al.shape[1], al.shape[0])
+            d["capped"].dab(al, x0, y0, brushes.opacity_cap(o, tool, pressure))
+            return
         p = QPainter(d["stroke"])
         if tool == "clone":
-            tip = brush_tip(o.size, o.hardness, QColor(0, 0, 0))
+            tip = brush_tip(dia, o.hardness, QColor(0, 0, 0), False, o.angle, o.roundness)
             piece = QImage(tip.size(), LAYER_FORMAT)
             piece.fill(Qt.transparent)
             q = QPainter(piece)
@@ -2026,17 +2063,8 @@ class CanvasView(QAbstractScrollArea):
             q.end()
             p.drawImage(QPointF(pt.x() - tip.width() / 2, pt.y() - tip.height() / 2), piece)
         else:
-            if tool == "heal":
-                color = QColor(0, 0, 0)
-            elif tool != "eraser":
-                color = QColor(o.primary)
-            elif self.doc.editing_mask:
-                color = QColor(o.secondary)
-            else:
-                color = QColor(0, 0, 0)
-            color.setAlpha(255)
-            aliased = tool == "pencil"
-            tip = brush_tip(max(1, o.size), 1.0 if aliased else o.hardness, color, aliased)
+            tip = brush_tip(max(1.0, dia) if aliased else dia, 1.0 if aliased else o.hardness, d["color"], aliased,
+                            o.angle, o.roundness)
             if aliased:
                 p.drawImage(QPoint(int(math.floor(pt.x() - tip.width() / 2 + 0.5)),
                                    int(math.floor(pt.y() - tip.height() / 2 + 0.5))), tip)
@@ -2044,31 +2072,26 @@ class CanvasView(QAbstractScrollArea):
                 p.drawImage(QPointF(pt.x() - tip.width() / 2, pt.y() - tip.height() / 2), tip)
         p.end()
 
-    def _stroke_to(self, pt, first=False):
+    def _stroke_to(self, pt, first=False, pressure=None):
         d = self.drag
         if self.tool == "pencil":
             pt = QPointF(math.floor(pt.x()) + 0.5, math.floor(pt.y()) + 0.5)
+        if pressure is None:
+            pressure = self._pressure
         last = d["last"]
+        p0 = d.get("p_last", pressure)
         dist = QLineF(last, pt).length()
-        spacing = max(0.5, self.opts.size * (0.08 if self.tool != "pencil" else 0.25))
-        if "retouch" in d:
-            spacing = d["retouch"].spacing()
-        if self.tool == "pencil":
-            spacing = min(spacing, 1.0)
         dirty = self._dab_rect(last).united(self._dab_rect(pt))
         if dist == 0:
             if first:
-                self._dab(pt)
+                self._dab(pt, pressure)
+            d["p_last"] = pressure
             return
-        t = d["residue"]
-        steps = 0
-        while t <= dist:
-            q = last + (pt - last) * (t / dist)
-            self._dab(q)
-            t += spacing
-            steps += 1
-        d["residue"] = t - dist
+        step = d["retouch"].spacing() if "retouch" in d else None
+        d["residue"] = brushes.walk(self.opts, self.tool, last, pt, p0, pressure, d["residue"],
+                                    d.get("rng") or random, self._dab, step)
         d["last"] = pt
+        d["p_last"] = pressure
         self._last_stroke_end = pt
         self._apply_stroke(dirty)
 
@@ -2092,6 +2115,8 @@ class CanvasView(QAbstractScrollArea):
             d["bounds"] = d["bounds"].united(rect)
             self._set_preview(img, rect)
             return
+        if "capped" in d:
+            d["capped"].paint(d["stroke"], rect, d["color"])
         p = QPainter(img)
         p.setCompositionMode(QPainter.CompositionMode_Source)
         p.drawImage(rect.topLeft(), d["base"], rect)

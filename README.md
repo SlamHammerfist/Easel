@@ -94,6 +94,9 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
   sample all layers), Crop (C)
 - Brush and Pencil (B), Clone Stamp (S), Eraser (E), Paint Bucket and Gradient (G: linear, radial,
   reflected, angle), Text (T), Eyedropper (I), Hand (H / Space), Zoom (Z)
+- **Brush Settings** (options bar) for the Brush, Pencil, Eraser, Clone Stamp and Spot Healing Brush:
+  spacing, angle and roundness (flat, calligraphy-style tips), scatter, and **pen pressure** from a graphics
+  tablet on size (down to a smallest size) and on opacity (Brush, Pencil and Eraser), with a preview stroke
 - Shapes (U): Rectangle, Rounded Rectangle (corner radius), Ellipse, Polygon (3–64 sides), Star (points and
   indent), Line, Arrow and **Custom Shape** (heart, speech bubble, check mark, cross, plus, block arrow,
   lightning bolt, cloud, drop, banner). Outline, fill or both; Shift keeps the proportions even, Alt while
@@ -129,7 +132,8 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
   removes. Dragging one handle of a smooth point turns the other with it; Alt+drag bends one side only
 - **Paths panel**: every path in the image, with a thumbnail. Choose one to show and edit it, click below the
   list (or press Esc) to put it away; double-click to rename; new, duplicate and delete
-- **Fill Path** (foreground colour), **Stroke Path…** (paint along it with the Brush, Pencil or Eraser),
+- **Fill Path** (foreground colour), **Stroke Path…** (paint along it with the Brush, Pencil or Eraser,
+  optionally tapering the ends with simulated pen pressure),
   **Load Path as Selection** (Ctrl+Enter) and **Make Path from Selection**, which fits smooth curves to the
   selection's outline (pixel steps included) and keeps square corners sharp
 - Paths are saved in .ora files and recovery copies, can be undone step by step, and follow crops,
@@ -211,6 +215,7 @@ existing installs take the full installer instead.
 .\.venv\Scripts\python tests\recovery_test.py      # crash recovery (crashes a real Easel process)
 .\.venv\Scripts\python tests\guides_test.py        # rulers, guides and snapping
 .\.venv\Scripts\python tests\paths_test.py         # Pen tool, path selection tools, Paths panel
+.\.venv\Scripts\python tests\brushes_test.py       # brush settings and pen pressure
 .\.venv\Scripts\python tests\updater_test.py       # update checks and downloads, against a local fake GitHub
 .\.venv\Scripts\python tests\update_apply_test.py  # the real update helper on a copy of dist\EaselApp
 ```

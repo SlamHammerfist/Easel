@@ -11,7 +11,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QColorDialog, QComboBox, QFileDialog, QFontComboBox, QFrame, QHBoxLayout, QInputDialog, QLabel, QListWidget,
     QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton, QSlider, QSpinBox, QSplitter, QStackedWidget,
-    QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget, QSizePolicy, QGridLayout,
+    QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget, QSizePolicy, QGridLayout, QWidgetAction,
 )
 
 from . import APP_NAME, APP_VERSION
@@ -33,7 +33,8 @@ from .chrome import FloatPanel, ToolGroupButton, icon_file
 from .document import Document, mask_to_path, new_image, rect_path
 from .icons import app_icon, icon
 from .updater import UpdateChecker, current_version, install_root, launch_app_update, launch_installer
-from .panels import ColorPanel, HistoryPanel, LayersPanel, PathsPanel
+from .panels import BrushSettings, ColorPanel, HistoryPanel, LayersPanel, PathsPanel
+from . import brushes
 
 TOOLS = {
     # key: (label, tooltip)
@@ -1015,6 +1016,16 @@ class MainWindow(QMainWindow):
             spin("Size", 1, 2000, o.size, " px", lambda v: o.set(size=v), slider=True)
             if tool != "pencil":
                 spin("Hardness", 0, 100, o.hardness * 100, "%", lambda v: o.set(hardness=v / 100))
+            if brushes.shaped(tool):
+                b = QPushButton("Brush Settings")
+                b.setObjectName("brushSettingsButton")
+                b.setToolTip("Spacing, angle, roundness, scatter and pen pressure")
+                m = QMenu(b)
+                wa = QWidgetAction(m)
+                wa.setDefaultWidget(BrushSettings(o, tool))
+                m.addAction(wa)
+                b.setMenu(m)
+                bar.addWidget(b)
             if tool == "heal":
                 bar.addSeparator()
                 hint("Paint over a spot or blemish; it blends away when you let go.  [ ] change size.")
@@ -1209,7 +1220,7 @@ class MainWindow(QMainWindow):
                          ("text_aa", bool), ("strength", float), ("tone", str), ("sponge", str),
                          ("bg_sampling", str), ("bg_limits", str), ("bg_tolerance", int), ("protect_fg", bool),
                          ("corner_radius", int), ("sides", int), ("star_points", int), ("star_inner", float),
-                         ("custom_shape", str)):
+                         ("custom_shape", str)) + tuple(brushes.TYPES.items()):
             v = s.value("tools/" + key)
             if v is not None:
                 try:
@@ -1227,7 +1238,7 @@ class MainWindow(QMainWindow):
                     "shape_mode", "gradient", "gradient_transparent", "antialias", "show_controls",
                     "keep_aspect", "text_family", "text_size", "text_bold", "text_italic", "text_align", "text_aa",
                     "strength", "tone", "sponge", "bg_sampling", "bg_limits", "bg_tolerance", "protect_fg",
-                    "corner_radius", "sides", "star_points", "star_inner", "custom_shape"):
+                    "corner_radius", "sides", "star_points", "star_inner", "custom_shape") + tuple(brushes.TYPES):
             self.settings.setValue("tools/" + key, getattr(o, key))
         self.settings.setValue("tools/primary", o.primary.name())
         self.settings.setValue("tools/secondary", o.secondary.name())
@@ -1987,12 +1998,13 @@ class MainWindow(QMainWindow):
         if vp is None or pathlib.is_empty(vp):
             self.hint("Draw a path with the Pen tool first, or choose one in the Paths panel.")
             return
-        dlgw = dlg.StrokePathDialog(self, getattr(self, "_stroke_tool", "brush"), self.opts.size)
+        dlgw = dlg.StrokePathDialog(self, getattr(self, "_stroke_tool", "brush"), self.opts.size,
+                                    getattr(self, "_stroke_simulate", False))
         if dlgw.exec() != dlg.QDialog.Accepted:
             return
-        tool, size = dlgw.values()
-        self._stroke_tool = tool
-        self.view.stroke_path(tool, size)
+        tool, size, simulate = dlgw.values()
+        self._stroke_tool, self._stroke_simulate = tool, simulate
+        self.view.stroke_path(tool, size, simulate)
 
     @_need_doc
     def path_to_selection(self):

@@ -2,14 +2,15 @@
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
-    QAbstractItemView, QColorDialog, QComboBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QMenu, QSlider, QSpinBox, QStyle, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget, QGridLayout, QSizePolicy,
+    QAbstractItemView, QCheckBox, QColorDialog, QComboBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QMenu, QPushButton, QSlider, QSpinBox, QStyle, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget, QGridLayout, QSizePolicy,
 )
 
 from . import theme
 from .document import BLEND_MODES, PASS
 from .icons import icon
 from . import paths as pathlib
+from . import brushes
 
 SWATCHES = ["#000000", "#ffffff", "#7f7f7f", "#c3c3c3", "#ef4444", "#f97316", "#f59e0b", "#eab308",
             "#84cc16", "#22c55e", "#10b981", "#14b8a6", "#06b6d4", "#3b82f6", "#6366f1", "#8b5cf6",
@@ -1012,3 +1013,147 @@ class PathsPanel(QWidget):
         for b in self.buttons.values():
             b.setIcon(icon(b.property("icon_name")))
         self.refresh()
+
+
+class BrushSettings(QWidget):
+    """The Brush Settings popup: tip shape, spacing, scatter and pen pressure, with a preview stroke."""
+
+    def __init__(self, opts, tool, parent=None):
+        super().__init__(parent)
+        self._brushes = brushes
+        self.opts = opts
+        self.tool = tool
+        self._busy = False
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(6)
+        self.preview = QLabel()
+        self.preview.setFixedSize(260, 70)
+        self.preview.setObjectName("brushPreview")
+        self.preview.setToolTip("How a stroke looks with these settings, drawn with a pen that presses "
+                                "harder in the middle")
+        lay.addWidget(self.preview)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(4)
+        self.rows = {}
+        for r, (key, label, lo, hi, suffix, scale, tip) in enumerate((
+                ("spacing", "Spacing", 1, 500, "%", 100, "Distance between dabs, as a share of the brush size. "
+                                                         "Higher leaves gaps between them"),
+                ("angle", "Angle", -180, 180, "°", 1, "Turns a flattened tip"),
+                ("roundness", "Roundness", 5, 100, "%", 100, "100% is round; lower flattens the tip, like a "
+                                                             "calligraphy pen"),
+                ("scatter", "Scatter", 0, 500, "%", 100, "Scatters dabs to either side of the stroke"))):
+            name = QLabel(label)
+            sl = QSlider(Qt.Horizontal)
+            sl.setRange(lo, min(hi, 200) if key in ("spacing", "scatter") else hi)
+            sp = QSpinBox()
+            sp.setRange(lo, hi)
+            sp.setSuffix(suffix)
+            sp.setFixedWidth(72)
+            for w in (name, sl, sp):
+                w.setToolTip(tip)
+            sl.valueChanged.connect(sp.setValue)
+            sp.valueChanged.connect(lambda v, k=key, s=scale, sl=sl: self._changed(k, v / s, sl, v))
+            grid.addWidget(name, r, 0)
+            grid.addWidget(sl, r, 1)
+            grid.addWidget(sp, r, 2)
+            self.rows[key] = (sl, sp, scale)
+        lay.addLayout(grid)
+        head = QLabel("Pen pressure")
+        head.setObjectName("mutedLabel")
+        lay.addWidget(head)
+        prow = QHBoxLayout()
+        self.p_size = QCheckBox("Size")
+        self.p_size.setToolTip("Press lightly for a thinner line (pen tablets)")
+        self.p_size.toggled.connect(lambda v: self._set(pressure_size=v))
+        prow.addWidget(self.p_size)
+        prow.addWidget(QLabel("smallest"))
+        self.min_size = QSpinBox()
+        self.min_size.setRange(0, 100)
+        self.min_size.setSuffix("%")
+        self.min_size.setFixedWidth(64)
+        self.min_size.setToolTip("How thin the lightest touch paints, as a share of the brush size")
+        self.min_size.valueChanged.connect(lambda v: self._set(min_size=v / 100))
+        prow.addWidget(self.min_size)
+        prow.addStretch(1)
+        lay.addLayout(prow)
+        self.p_opacity = QCheckBox("Opacity")
+        self.p_opacity.toggled.connect(lambda v: self._set(pressure_opacity=v))
+        lay.addWidget(self.p_opacity)
+        foot = QHBoxLayout()
+        note = QLabel("A mouse always paints at full pressure.")
+        note.setObjectName("mutedLabel")
+        foot.addWidget(note, 1)
+        reset = QPushButton("Reset")
+        reset.setToolTip("Back to a plain round brush")
+        reset.clicked.connect(self.reset)
+        foot.addWidget(reset)
+        lay.addLayout(foot)
+        self.load()
+        opts.changed.connect(self._opts_changed)
+        opts.colors_changed.connect(self._render)
+
+    def _opts_changed(self):
+        if not self._busy:
+            self.load()
+
+    def load(self):
+        o = self.opts
+        self._busy = True
+        try:
+            for key, (sl, sp, scale) in self.rows.items():
+                v = int(round(getattr(o, key) * scale))
+                sp.setValue(v)
+                sl.setValue(v)
+            self.p_size.setChecked(o.pressure_size)
+            self.min_size.setValue(int(round(o.min_size * 100)))
+            self.min_size.setEnabled(o.pressure_size)
+            self.p_opacity.setChecked(o.pressure_opacity)
+            ok = self.tool in self._brushes.OPACITY_TOOLS
+            self.p_opacity.setEnabled(ok)
+            self.p_opacity.setToolTip("Press lightly for a fainter stroke (pen tablets)" if ok else
+                                      "Only the Brush, Pencil and Eraser can set opacity with pressure")
+            self.rows["angle"][0].setEnabled(o.roundness < 1.0)
+            self.rows["angle"][1].setEnabled(o.roundness < 1.0)
+        finally:
+            self._busy = False
+        self._render()
+
+    def _changed(self, key, value, slider, raw):
+        slider.blockSignals(True)
+        slider.setValue(raw)
+        slider.blockSignals(False)
+        if not self._busy:
+            self._set(**{key: int(value) if key == "angle" else value})
+
+    def _set(self, **kw):
+        self._busy = True
+        try:
+            self.opts.set(**kw)
+        finally:
+            self._busy = False
+        self.load()
+
+    def reset(self):
+        self._set(**self._brushes.DEFAULTS)
+
+    def _render(self):
+        try:
+            w, h = self.preview.width(), self.preview.height()
+        except RuntimeError:
+            return
+        dpr = self.devicePixelRatioF()
+        t = theme.current
+        img = self._brushes.preview(self.opts, self.tool, int(w * dpr), int(h * dpr),
+                                    QColor(t["text"]) if self.tool in ("eraser", "clone", "heal")
+                                    else self.opts.primary)
+        pm = QPixmap(img.size())
+        pm.fill(QColor(t["panel"]) if "panel" in t else Qt.white)
+        p = QPainter(pm)
+        if self.tool not in ("eraser", "clone", "heal"):
+            p.fillRect(pm.rect(), _checker_brush(int(5 * dpr)))
+        p.drawImage(0, 0, img)
+        p.end()
+        pm.setDevicePixelRatio(dpr)
+        self.preview.setPixmap(pm)

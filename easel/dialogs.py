@@ -174,7 +174,7 @@ class StrokePathDialog(QDialog):
 
     TOOLS = (("brush", "Brush"), ("pencil", "Pencil"), ("eraser", "Eraser"))
 
-    def __init__(self, parent, tool="brush", size=20):
+    def __init__(self, parent, tool="brush", size=20, simulate=False):
         super().__init__(parent)
         self.setWindowTitle("Stroke Path")
         form = QFormLayout()
@@ -185,7 +185,11 @@ class StrokePathDialog(QDialog):
         form.addRow("Tool:", self.tool)
         self.size = _spin(1, 2000, size, " px")
         form.addRow("Size:", self.size)
-        note = QLabel("Uses the foreground colour and the brush hardness and opacity.")
+        self.simulate = QCheckBox("Simulate pressure")
+        self.simulate.setChecked(simulate)
+        self.simulate.setToolTip("Taper each end, as if drawn with a pen")
+        form.addRow("", self.simulate)
+        note = QLabel("Uses the foreground colour and the brush settings, hardness and opacity.")
         note.setObjectName("mutedLabel")
         note.setWordWrap(True)
         form.addRow("", note)
@@ -194,7 +198,7 @@ class StrokePathDialog(QDialog):
         lay.addWidget(_buttons(self))
 
     def values(self):
-        return self.tool.currentData(), self.size.value()
+        return self.tool.currentData(), self.size.value(), self.simulate.isChecked()
 
 
 class NewGuideDialog(QDialog):

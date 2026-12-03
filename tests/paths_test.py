@@ -373,7 +373,7 @@ check(img.pixelColor(325, 75) == QColor("#0000ff") and img.pixelColor(300, 51) =
 check(win.opts.size == 20 and v.tool == "path_select", "the brush size and tool are left as they were")
 doc.undo()
 d = dlg.StrokePathDialog(win, "eraser", 9)
-check(d.values() == ("eraser", 9), "the Stroke Path dialog")
+check(d.values() == ("eraser", 9, False), "the Stroke Path dialog")
 d.deleteLater()
 # a group refuses
 doc.new_group()
