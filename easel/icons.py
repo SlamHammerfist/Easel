@@ -281,6 +281,14 @@ def _draw_tool(name, p, c):
         p.drawRoundedRect(QRectF(3.5, 5, 17, 14), 2.5, 2.5)
         p.setBrush(QColor(c))
         p.drawEllipse(QPointF(12, 12), 4, 4)
+    elif name == "adjust":
+        # adjustment layer: a circle, half dark and half light
+        p.drawEllipse(QPointF(12, 12), 8, 8)
+        half = QPainterPath(QPointF(12, 4))
+        half.arcTo(QRectF(4, 4, 16, 16), 90, 180)
+        half.closeSubpath()
+        p.setBrush(QColor(c))
+        p.drawPath(half)
     elif name == "zoom":
         p.drawEllipse(QRectF(3.5, 3.5, 12, 12))
         _pen(p, c, 2.4)
@@ -293,7 +301,7 @@ def _draw_tool(name, p, c):
 TOOL_ICONS = {"move", "rect_select", "ellipse_select", "lasso", "poly_lasso", "quick_select", "wand", "crop", "eyedropper", "brush",
               "pencil", "eraser", "fill", "gradient", "clone", "smudge", "blur", "sharpen", "dodge",
               "burn", "sponge", "bg_eraser", "magic_eraser", "heal", "text", "rect", "round_rect", "polygon", "star", "custom",
-              "ellipse", "line", "arrow", "zoom", "hand", "mask"}
+              "ellipse", "line", "arrow", "zoom", "hand", "mask", "adjust"}
 
 
 def tool_pixmap(name, size, color):

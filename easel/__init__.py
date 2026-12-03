@@ -1,3 +1,3 @@
 APP_NAME = "Easel"
-APP_VERSION = "0.10.1"
+APP_VERSION = "0.11.0"
 UPDATE_REPO = "SlamHammerfist/Easel"  # GitHub "owner/repo" whose Releases the updater checks

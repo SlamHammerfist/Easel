@@ -58,6 +58,12 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
   editable and sharp; painting or filters turn it into pixels (undo to get the text back), as does
   *Rasterize Text*. .ora files keep the text
 - Merge down, merge visible, flatten, layer via cut, flip & rotate layer
+- **Adjustment layers** (*Layer → New Adjustment Layer*, or the ◐ button in the Layers panel): Brightness /
+  Contrast, Levels, Curves, Exposure, Vibrance, Hue / Saturation, Color Balance, Black & White, Sepia, Invert,
+  Posterize and Threshold as layers that change everything below them without touching its pixels. Change the
+  settings any time (*Edit Adjustment…* or double-click its icon); paint its mask to choose where it shows (with a
+  selection, it starts out showing only there); opacity, blend mode and hiding work as for any layer. Merge Down
+  applies it to the layer below; .ora files keep it
 - **Layer effects** (*Layer → Layer Style…*): Drop Shadow (colour, opacity, angle, distance, spread, size), Outer
   Glow, Stroke (outside, inside or centred) and Colour Overlay, previewed live. They follow the layer as you
   paint, move or transform it and can be changed or cleared any time; the layer shows **fx** (double-click it to
@@ -153,6 +159,7 @@ existing installs take the full installer instead.
 .\.venv\Scripts\python tests\shapes_test.py        # rounded rectangle, polygon, star, custom shapes
 .\.venv\Scripts\python tests\view_test.py          # how the canvas draws the image at each zoom
 .\.venv\Scripts\python tests\effects_test.py       # layer effects (drop shadow, glow, stroke, overlay)
+.\.venv\Scripts\python tests\adjlayers_test.py     # adjustment layers
 .\.venv\Scripts\python tests\updater_test.py       # update checks and downloads, against a local fake GitHub
 .\.venv\Scripts\python tests\update_apply_test.py  # the real update helper on a copy of dist\EaselApp
 ```

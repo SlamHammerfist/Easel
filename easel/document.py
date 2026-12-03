@@ -3,6 +3,7 @@ import numpy as np
 from PySide6.QtCore import QObject, QPoint, QPointF, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import QBitmap, QColor, QImage, QPainter, QPainterPath, QRegion, QTransform
 
+from . import adjustments as adjlib
 from . import fx as fxlib
 from . import text as textlib
 from .imageops import LAYER_FORMAT
@@ -43,7 +44,7 @@ def new_mask(w, h, reveal=True):
 
 class Layer:
     def __init__(self, name, image, visible=True, opacity=1.0, blend="normal", locked=False,
-                 mask=None, mask_enabled=True, edit_mask=False, text=None, effects=None):
+                 mask=None, mask_enabled=True, edit_mask=False, text=None, effects=None, adjust=None):
         self.name = name
         self.image = image
         self.visible = visible
@@ -55,19 +56,35 @@ class Layer:
         self.edit_mask = edit_mask        # painting / filters go to the mask instead of the pixels
         self.text = text                  # editable text settings (see text.py) or None for a pixel layer
         self.effects = effects            # layer style (see fx.py) or None
+        self.adjust = adjust              # an adjustment layer's {"kind", "params"} (see adjustments.py) or None
         self._fx_cache = None             # (key, styled image of the whole canvas)
+        self._adj_cache = None            # an adjustment layer's (key, image so far, with it applied)
 
     def copy(self):
         # QImage copies share data until one side is painted on, so snapshots are cheap
         l = Layer(self.name, QImage(self.image), self.visible, self.opacity, self.blend, self.locked,
                      QImage(self.mask) if self.mask is not None else None, self.mask_enabled, self.edit_mask,
-                     textlib.copy_info(self.text), fxlib.copy_effects(self.effects))
+                     textlib.copy_info(self.text), fxlib.copy_effects(self.effects),
+                     adjlib.copy_adjust(self.adjust))
         l._fx_cache = self._fx_cache      # still valid while the pixels, mask and style match its key
+        l._adj_cache = self._adj_cache
         return l
 
     @property
     def editing_mask(self):
-        return self.edit_mask and self.mask is not None
+        # an adjustment layer has no pixels of its own: painting on it always changes its mask
+        return (self.edit_mask or self.adjust is not None) and self.mask is not None
+
+    @property
+    def is_adjustment(self):
+        return self.adjust is not None
+
+    def state_key(self):
+        """Everything about the layer that changes how the image looks."""
+        m = self.mask
+        return (self.image.cacheKey(), m.cacheKey() if m is not None else None, self.mask_enabled, self.visible,
+                self.opacity, self.blend, fxlib.to_json(self.effects) if self.effects else None,
+                adjlib.to_json(self.adjust) if self.adjust else None)
 
     def active_mask(self):
         return self.mask if self.mask is not None and self.mask_enabled else None
@@ -79,7 +96,7 @@ class Layer:
 
     @property
     def has_effects(self):
-        return fxlib.active(self.effects)
+        return fxlib.active(self.effects) and self.adjust is None
 
     def styled_image(self, img=None, mask=None, rect=None):
         """The layer as it's drawn: its pixels, masked, with its effects. With `img` / `mask` (a live
@@ -244,8 +261,19 @@ class Document(QObject):
         p = QPainter(target)
         p.setCompositionMode(QPainter.CompositionMode_Source)
         p.fillRect(rect, Qt.transparent)
+        # an adjustment layer keeps its result for as long as it and everything below it stay the same,
+        # so the layers up to the highest such layer needn't be worked out again
+        keys = self._adjust_keys(skip_hidden) if any(l.adjust is not None for l in self.layers) else {}
+        first_ov = min(override) if override else len(self.layers)
+        start = 0
+        for i in sorted(keys, reverse=True):
+            c = self.layers[i]._adj_cache
+            if i < first_ov and c is not None and c[0] == keys[i]:
+                p.drawImage(rect.topLeft(), c[1], rect)
+                start = i + 1
+                break
         for i, l in enumerate(self.layers):
-            if skip_hidden and not l.visible:
+            if i < start or (skip_hidden and not l.visible):
                 continue
             img, mask = l.image, l.active_mask()
             ov = override.get(i) if override else None
@@ -257,6 +285,13 @@ class Document(QObject):
                 else:
                     img = ov
             if img is None:
+                continue
+            if l.adjust is not None:
+                p.end()
+                self._apply_adjustment(l, mask, rect, target)
+                if i in keys and i < first_ov and rect == self.rect:
+                    l._adj_cache = (keys[i], target.copy())
+                p = QPainter(target)
                 continue
             p.setCompositionMode(BLEND_QT.get(l.blend, QPainter.CompositionMode_SourceOver))
             p.setOpacity(l.opacity)
@@ -273,6 +308,45 @@ class Document(QObject):
                 p.drawImage(rect.topLeft(), img, rect)
         p.end()
         return target
+
+    def _adjust_keys(self, skip_hidden=True):
+        """{index of an adjustment layer: a key that changes whenever it or anything below it changes}."""
+        keys, below = {}, [skip_hidden, self.width, self.height]
+        for i, l in enumerate(self.layers):
+            below.append(l.state_key())
+            if l.adjust is not None and (l.visible or not skip_hidden):
+                keys[i] = tuple(below)
+        return keys
+
+    @staticmethod
+    def _apply_adjustment(l, mask, rect, target):
+        """Change `rect` of what's been composited so far (`target`) by an adjustment layer."""
+        from .imageops import mask_values, to_array, to_qimage
+        if rect.isEmpty() or l.opacity <= 0:
+            return
+        below = to_array(target.copy(rect))
+        if not below[..., 3].any():
+            return
+        out = adjust_pixels(l.adjust, below, l.blend)
+        w = np.float32(l.opacity)
+        if mask is not None:
+            w = mask_values(mask.copy(rect)).astype(np.float32)[..., None] * (l.opacity / 255.0)
+        if mask is not None or l.opacity < 1:
+            out = (below.astype(np.float32) + (out.astype(np.float32) - below) * w + 0.5).astype(np.uint8)
+        out[..., 3] = below[..., 3]
+        q = QPainter(target)
+        q.setCompositionMode(QPainter.CompositionMode_Source)
+        q.drawImage(rect.topLeft(), to_qimage(out))
+        q.end()
+
+    def composite_below(self, index):
+        """The image made by the layers under layer `index` (what an adjustment layer there changes)."""
+        saved = self.layers
+        try:
+            self.layers = saved[:index]
+            return self.composite()
+        finally:
+            self.layers = saved
 
     def flattened(self, background=None):
         img = self.composite()
@@ -307,6 +381,35 @@ class Document(QObject):
         self.layers_changed.emit()
         self.changed.emit(QRect())
         return layer
+
+    def add_adjustment_layer(self, kind, params=None, label=None):
+        """A new adjustment layer above the active layer; with a selection, it shows only there."""
+        from .imageops import gray_image
+        adj = adjlib.new(kind, params)
+        layer = self.add_layer(adjlib.title(adj), new_image(self.width, self.height),
+                               label=label or f"New {adjlib.title(adj)} Layer")
+        sel = self.selection_mask()
+        layer.mask = gray_image(sel) if sel is not None else new_mask(self.width, self.height)
+        layer.edit_mask = True
+        layer.adjust = adj
+        if sel is not None:
+            self.selection = None
+            self._mask_cache = None
+            self.selection_changed.emit()
+        self.layers_changed.emit()
+        self.changed.emit(QRect())
+        return layer
+
+    def set_adjustment(self, params, index=None, label=None):
+        """Change an adjustment layer's settings."""
+        index = self.active if index is None else index
+        l = self.layers[index]
+        if l.adjust is None or l.adjust["params"] == params:
+            return
+        self.checkpoint(label or f"Edit {adjlib.title(l.adjust)}")
+        l.adjust = adjlib.new(l.adjust["kind"], params)
+        self.layers_changed.emit()
+        self.changed.emit(QRect())
 
     def duplicate_layer(self):
         self.checkpoint("Duplicate Layer")
@@ -367,12 +470,27 @@ class Document(QObject):
     def end_prop_edit(self):
         self._last_prop = None
 
+    def can_merge_down(self):
+        return self.active > 0 and self.layers[self.active - 1].adjust is None
+
     def merge_down(self):
-        if self.active == 0:
+        if not self.can_merge_down():
             return False
         self.checkpoint("Merge Down")
         top, below = self.layers[self.active], self.layers[self.active - 1]
         img = QImage(below.image)
+        if top.adjust is not None:
+            # the adjustment is applied to the layer below (only), as it showed through its mask
+            if top.visible:
+                img = below.image.convertToFormat(LAYER_FORMAT).copy()
+                Document._apply_adjustment(top, top.active_mask(), self.rect, img)
+            below.image = img
+            below.text = None
+            del self.layers[self.active]
+            self.active -= 1
+            self.layers_changed.emit()
+            self.changed.emit(QRect())
+            return True
         p = QPainter(img)
         if top.visible:
             p.setCompositionMode(BLEND_QT.get(top.blend))
@@ -485,7 +603,7 @@ class Document(QObject):
 
     def delete_mask(self, apply=False):
         l = self.layer
-        if l.mask is None:
+        if l.mask is None or l.adjust is not None:
             return False
         self.checkpoint("Apply Layer Mask" if apply else "Delete Layer Mask")
         if apply and l.mask_enabled:
@@ -508,7 +626,7 @@ class Document(QObject):
         """Choose whether the layer's mask or its pixels are edited (not an undo step, as in Photoshop)."""
         index = self.active if index is None else index
         l = self.layers[index]
-        on = bool(on and l.mask is not None)
+        on = bool(on and l.mask is not None) or l.adjust is not None
         if index != self.active or l.edit_mask != on:
             self.active = index
             l.edit_mask = on
@@ -834,4 +952,20 @@ def render_effects(img, mask, effects, rect):
     p.setCompositionMode(QPainter.CompositionMode_Source)
     p.drawImage(area.x() + x0 - rect.x(), area.y() + y0 - rect.y(), to_qimage(styled))
     p.end()
+    return out
+
+
+def adjust_pixels(adj, arr, blend="normal"):
+    """(h, w, 4) straight RGBA changed by an adjustment, then (for other blend modes) blended with the
+    original by that mode. Alpha is kept."""
+    out = adjlib.apply(adj, arr)
+    if blend != "normal":
+        from .imageops import to_array, to_qimage
+        img = to_qimage(arr)
+        p = QPainter(img)
+        p.setCompositionMode(BLEND_QT.get(blend, QPainter.CompositionMode_SourceOver))
+        p.drawImage(0, 0, to_qimage(out))
+        p.end()
+        out = to_array(img)
+    out[..., 3] = arr[..., 3]
     return out

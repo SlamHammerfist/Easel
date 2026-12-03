@@ -230,9 +230,15 @@ class LayerDelegate(QStyledItemDelegate):
             p.setBrush(self.checker)
             p.drawRect(tr)
             thumb = self.panel.thumb(li, is_mask)
-            if thumb is not None:
+            if not is_mask and layer.adjust is not None:
+                p.setBrush(QColor(t["base"]))
+                p.drawRect(tr)
+                s = min(tr.width(), tr.height()) - 6
+                icon("adjust", t["icon"]).paint(p, QRectF(tr.center().x() - s / 2, tr.center().y() - s / 2,
+                                                          s, s).toRect())
+            elif thumb is not None:
                 p.drawImage(tr, thumb)
-            target = layer.edit_mask == is_mask and layer.mask is not None
+            target = layer.editing_mask == is_mask and layer.mask is not None
             if target:
                 p.setPen(QPen(QColor(t["accent"]), 2))
                 p.setBrush(Qt.NoBrush)
@@ -269,13 +275,15 @@ class LayerDelegate(QStyledItemDelegate):
         details = []
         if layer.text is not None:
             details.append("text")
+        if layer.adjust is not None:
+            details.append("adjustment")
         if layer.blend != "normal":
             details.append(dict((k, l) for k, l, _, _ in BLEND_MODES)[layer.blend])
         if layer.opacity < 0.999:
             details.append(f"{round(layer.opacity * 100)}%")
-        if layer.editing_mask:
+        if layer.editing_mask and layer.adjust is None:
             details.append("editing mask")
-        elif layer.mask is not None and not layer.mask_enabled:
+        if layer.mask is not None and not layer.mask_enabled:
             details.append("mask off")
         if details:
             f.setBold(False)
@@ -301,6 +309,7 @@ class LayerList(QListWidget):
     eye_clicked = Signal(int)
     thumb_clicked = Signal(int, bool, bool)   # layer index, mask thumbnail?, Shift held
     text_thumb_double_clicked = Signal(int)
+    adjust_double_clicked = Signal(int)
     fx_double_clicked = Signal(int)
 
     def __init__(self):
@@ -338,6 +347,11 @@ class LayerList(QListWidget):
             if li < len(doc.layers) and doc.layers[li].has_effects and                     fx_badge_rect(self.visualItemRect(item)).adjusted(-4, -4, 4, 4).contains(e.position()):
                 self.fx_double_clicked.emit(li)
                 return
+            if li < len(doc.layers) and doc.layers[li].adjust is not None:
+                img_r, _ = thumb_rects(self.visualItemRect(item), True)
+                if img_r.adjusted(-3, -3, 3, 3).contains(e.position()):
+                    self.adjust_double_clicked.emit(li)
+                    return
             if li < len(doc.layers) and doc.layers[li].text is not None:
                 img_r, _ = thumb_rects(self.visualItemRect(item), doc.layers[li].mask is not None)
                 if img_r.adjusted(-3, -3, 3, 3).contains(e.position()):
@@ -399,6 +413,8 @@ class LayersPanel(QWidget):
         self.list.eye_clicked.connect(self._toggle_eye)
         self.list.thumb_clicked.connect(self._thumb_clicked)
         self.list.text_thumb_double_clicked.connect(self._edit_text)
+        self.list.adjust_double_clicked.connect(
+            lambda i: hasattr(self.window(), "edit_adjustment") and (self._settle(), self.window().edit_adjustment(i)))
         self.list.fx_double_clicked.connect(
             lambda i: hasattr(self.window(), "layer_style") and self.window().layer_style(index=i))
         self.list.reordered.connect(lambda a, b: self.doc and (self._settle(), self.doc.move_layer(a, b)))
@@ -414,6 +430,7 @@ class LayersPanel(QWidget):
                               ("up", "Move layer up", lambda: self.doc.move_layer(self.doc.active, self.doc.active + 1)),
                               ("down", "Move layer down", lambda: self.doc.move_layer(self.doc.active, self.doc.active - 1)),
                               ("mask", "Add a layer mask (shows the selection, if any)", self._mask_button),
+                              ("adjust", "New adjustment layer", self._adjust_button),
                               ("lock", "Lock transparent pixels", self._toggle_lock),
                               ("delete", "Delete layer", lambda: self.doc.delete_layer())):
             b = QToolButton()
@@ -484,6 +501,12 @@ class LayersPanel(QWidget):
         elif hasattr(win, "toggle_edit_mask"):
             win.toggle_edit_mask()
 
+    def _adjust_button(self):
+        menu = getattr(self.window(), "adjust_menu", None)
+        b = self.buttons["adjust"]
+        if menu is not None:
+            menu.exec(b.mapToGlobal(b.rect().topLeft()) - QPoint(0, menu.sizeHint().height()))
+
     def _pixels_changed(self, rect):
         self._thumb_timer.start()
 
@@ -511,7 +534,7 @@ class LayersPanel(QWidget):
             self.slider.setValue(round(l.opacity * 100))
             for w in (self.opacity, self.slider):
                 w.blockSignals(False)
-            self.buttons["merge"].setEnabled(doc.active > 0)
+            self.buttons["merge"].setEnabled(doc.can_merge_down())
             self.buttons["delete"].setEnabled(len(doc.layers) > 1)
             self.buttons["up"].setEnabled(doc.active < len(doc.layers) - 1)
             self.buttons["down"].setEnabled(doc.active > 0)

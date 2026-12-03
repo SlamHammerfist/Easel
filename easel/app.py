@@ -24,6 +24,8 @@ from .log import log, log_dir
 from .canvas import PAINT_TOOLS, SHAPE_TOOLS, CanvasView, ToolOptions
 from .retouch import STRENGTH_TOOLS
 from . import fx as fxlib
+from .adjustments import ADJUSTMENTS, INSTANT
+from . import adjustments as adjlib
 from . import shapes as shapelib
 from .chrome import FloatPanel, ToolGroupButton, icon_file
 from .document import Document, mask_to_path, new_image, rect_path
@@ -80,46 +82,6 @@ TOOL_KEYS = {"V": ["move"], "M": ["rect_select", "ellipse_select"], "L": ["lasso
              "R": ["blur", "sharpen", "smudge"], "O": ["dodge", "burn", "sponge"],
              "G": ["fill", "gradient"], "T": ["text"], "U": ["rect", "round_rect", "ellipse", "polygon", "star", "line", "arrow", "custom"], "H": ["hand"],
              "Z": ["zoom"]}
-
-ADJUSTMENTS = {
-    # key: (title, fn, params, checks)
-    "brightness": ("Brightness / Contrast", ops.brightness_contrast,
-                   [("brightness", "Brightness", -100, 100, 0, 0), ("contrast", "Contrast", -100, 100, 0, 0)], []),
-    "levels": ("Levels", ops.levels,
-               [("in_black", "Input black", 0, 254, 0, 0), ("in_white", "Input white", 1, 255, 255, 0),
-                ("gamma", "Midtones (gamma)", 0.1, 5.0, 1.0, 2), ("out_black", "Output black", 0, 255, 0, 0),
-                ("out_white", "Output white", 0, 255, 255, 0)], []),
-    "curves": ("Curves", ops.curves, None, None),          # its own dialog (dialogs.CurvesDialog)
-    "exposure": ("Exposure", ops.exposure,
-                 [("stops", "Exposure (stops)", -5.0, 5.0, 0.0, 2), ("gamma", "Gamma", 0.1, 5.0, 1.0, 2)], []),
-    "hue": ("Hue / Saturation", ops.hue_saturation,
-            [("hue", "Hue", -180, 180, 0, 0), ("saturation", "Saturation", -100, 100, 0, 0),
-             ("lightness", "Lightness", -100, 100, 0, 0)], [("colorize", "Colorize", False)]),
-    "balance": ("Color Balance", ops.color_balance,
-                [("cyan_red", "Cyan ↔ Red", -100, 100, 0, 0), ("magenta_green", "Magenta ↔ Green", -100, 100, 0, 0),
-                 ("yellow_blue", "Yellow ↔ Blue", -100, 100, 0, 0)], []),
-    "vibrance": ("Vibrance", ops.vibrance, [("amount", "Vibrance", -100, 100, 30, 0)], []),
-    "threshold": ("Threshold", ops.threshold, [("level", "Level", 1, 255, 128, 0)], []),
-    "posterize": ("Posterize", ops.posterize, [("levels_", "Levels", 2, 64, 4, 0)], []),
-    "gaussian": ("Gaussian Blur", ops.gaussian_blur, [("radius", "Radius (px)", 0.0, 250.0, 4.0, 1)], []),
-    "box": ("Box Blur", ops.box_blur, [("radius", "Radius (px)", 0, 250, 4, 0)], []),
-    "motion": ("Motion Blur", ops.motion_blur,
-               [("distance", "Distance (px)", 1, 200, 20, 0), ("angle", "Angle (°)", -180, 180, 0, 0)], []),
-    "unsharp": ("Unsharp Mask", ops.unsharp,
-                [("amount", "Amount (%)", 1, 500, 100, 0), ("radius", "Radius (px)", 0.1, 100.0, 2.0, 1),
-                 ("thresh", "Threshold", 0, 255, 0, 0)], []),
-    "noise": ("Add Noise", ops.add_noise, [("amount", "Amount (%)", 0, 100, 10, 0)], [("mono", "Monochromatic", True)]),
-    "median": ("Median (Reduce Noise)", ops.median, [("radius", "Radius (px)", 1, 5, 1, 0)], []),
-    "pixelate": ("Pixelate", ops.pixelate, [("size", "Cell size (px)", 2, 200, 10, 0)], []),
-    "vignette": ("Vignette", ops.vignette,
-                 [("amount", "Amount (%)", 0, 100, 50, 0), ("size", "Size", 0, 100, 60, 0)], []),
-}
-INSTANT = {
-    "invert": ("Invert", ops.invert), "desaturate": ("Desaturate", ops.desaturate), "sepia": ("Sepia", ops.sepia),
-    "auto_levels": ("Auto Levels", ops.auto_levels), "sharpen": ("Sharpen", ops.sharpen),
-    "emboss": ("Emboss", ops.emboss), "edges": ("Find Edges", ops.find_edges),
-}
-
 
 def settings():
     path = os.environ.get("EASEL_SETTINGS")
@@ -341,6 +303,13 @@ class MainWindow(QMainWindow):
         self.act_edit_text = A("&Edit Text…", lambda: self.edit_text())
         self.act_rasterize_text = A("Rasteri&ze Text", lambda: self.doc and self.doc.rasterize_text())
         self.act_layer_style = A("Layer &Style…", lambda: self.layer_style())
+        # adjustment layers
+        self.adjust_layer_actions = {}
+        for kind, title in adjlib.LAYER_KINDS.items():
+            a = QAction(title + ("…" if adjlib.has_settings(kind) else ""), self)
+            a.triggered.connect(lambda c=False, k=kind: self.new_adjustment_layer(k))
+            self.adjust_layer_actions[kind] = a
+        self.act_edit_adjust = A("Edit &Adjustment…", lambda: self.edit_adjustment())
         self.act_clear_style = A("&Clear Layer Style", lambda: self.doc and (
             self.layers._settle(), self.doc.set_effects(None, label="Clear Layer Style")))
         # layer masks
@@ -468,6 +437,10 @@ class MainWindow(QMainWindow):
         tr = l.addMenu("Rotate && Flip Layer")
         tr.addActions([self.act_layer_rot_cw, self.act_layer_rot_ccw, self.act_layer_flip_h, self.act_layer_flip_v])
         l.addAction(self.act_lock_layer)
+        l.addSeparator()
+        self.adjust_menu = l.addMenu(icon("adjust"), "New &Adjustment Layer")
+        self.adjust_menu.addActions(list(self.adjust_layer_actions.values()))
+        l.addAction(self.act_edit_adjust)
         l.addSeparator()
         l.addActions([self.act_edit_text, self.act_rasterize_text])
         l.addActions([self.act_layer_style, self.act_clear_style])
@@ -1159,7 +1132,7 @@ class MainWindow(QMainWindow):
                       self.act_stroke, self.act_sel_grow, self.act_sel_shrink, self.act_sel_feather):
                 a.setEnabled(sel)
             self.act_sel_inv.setEnabled(True)
-            self.act_merge_down.setEnabled(d.active > 0)
+            self.act_merge_down.setEnabled(d.can_merge_down())
             self.act_delete_layer.setEnabled(len(d.layers) > 1)
             self.act_lock_layer.setText("Unlock Transparent Pixels" if d.layer.locked else "Lock Transparent Pixels")
             has_mask = d.layer.mask is not None
@@ -1175,6 +1148,11 @@ class MainWindow(QMainWindow):
             for a in (self.act_edit_text, self.act_rasterize_text):
                 a.setEnabled(d.layer.text is not None)
             self.act_clear_style.setEnabled(d.layer.has_effects)
+            adj = d.layer.adjust is not None
+            self.act_layer_style.setEnabled(not adj)
+            self.act_edit_adjust.setEnabled(adj and adjlib.has_settings(d.layer.adjust["kind"]))
+            for a in (self.act_mask_edit, self.act_mask_apply, self.act_mask_delete):
+                a.setEnabled(has_mask and not adj)
             self.act_mask_disable.setChecked(has_mask and not d.layer.mask_enabled)
         for a in self.theme_actions.values():
             a.setEnabled(True)
@@ -1853,6 +1831,51 @@ class MainWindow(QMainWindow):
             v._cancel_preview()
 
     @_need_doc
+    def new_adjustment_layer(self, kind):
+        """Layer > New Adjustment Layer: add one above the active layer (shown only in the selection, if
+        there is one) and set it up in its dialog; Cancel takes it away again."""
+        d = self.doc
+        if d is None:
+            return
+        self.layers._settle()
+        d.add_adjustment_layer(kind)
+        if adjlib.has_settings(kind) and not self.edit_adjustment(new=True):
+            d.undo()
+            d.redo_stack.pop()
+            d.history_changed.emit()
+
+    def edit_adjustment(self, index=None, new=False):
+        """Change an adjustment layer's settings in its dialog, previewed on the canvas. Returns True on OK."""
+        d = self.doc
+        if d is None:
+            return False
+        index = d.active if index is None else index
+        l = d.layers[index]
+        if l.adjust is None or not adjlib.has_settings(l.adjust["kind"]):
+            return False
+        d.set_active(index)
+        kind, orig = l.adjust["kind"], adjlib.copy_adjust(l.adjust)
+        if kind == "curves":
+            dd = dlg.CurvesDialog(self, ops.to_array(d.composite_below(index)), None, values=orig["params"])
+        else:
+            title, _fn, params, checks = ADJUSTMENTS[kind]
+            dd = dlg.AdjustDialog(self, title, params, checks, values=orig["params"])
+        dd.setWindowTitle(f"{adjlib.title(orig)} (Adjustment Layer)")
+
+        def show(values):
+            l.adjust = adjlib.new(kind, values or orig["params"])
+            d.changed.emit(QRect())
+        dd.preview.connect(show)
+        ok = dd.exec() == dlg.QDialog.Accepted
+        l.adjust = orig
+        if ok and new:
+            l.adjust = adjlib.new(kind, dd.values())
+            d.layers_changed.emit()
+        elif ok:
+            d.set_adjustment(dd.values(), index)
+        d.changed.emit(QRect())
+        return ok
+
     def layer_style(self, first=None, index=None):
         """Layer > Layer Style: add or change the active layer's effects, previewed on the canvas."""
         d = self.doc

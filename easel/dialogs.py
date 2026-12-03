@@ -173,8 +173,9 @@ class AdjustDialog(QDialog):
     """A dialog of sliders whose values are previewed live through `preview(params)`."""
     preview = Signal(dict)
 
-    def __init__(self, parent, title, params, checks=()):
-        """params: [(key, label, lo, hi, default, decimals)], checks: [(key, label, default)]"""
+    def __init__(self, parent, title, params, checks=(), values=None):
+        """params: [(key, label, lo, hi, default, decimals)], checks: [(key, label, default)];
+        `values` starts the controls somewhere other than their defaults (Reset still goes to the defaults)."""
         super().__init__(parent)
         self.setWindowTitle(title)
         self.setMinimumWidth(380)
@@ -222,6 +223,10 @@ class AdjustDialog(QDialog):
         lay.addLayout(bottom)
         lay.addWidget(_buttons(self))
         self.timer = QTimer(self, singleShot=True, interval=90, timeout=self._emit)
+        for k, v in (values or {}).items():
+            if k in self.controls:
+                w = self.controls[k][0]
+                w.setChecked(bool(v)) if isinstance(w, QCheckBox) else w.setValue(v)
         QTimer.singleShot(0, self._emit)
 
     def _reset(self):
@@ -553,7 +558,7 @@ class CurvesDialog(QDialog):
     """Curves with live preview; `values()` is passed to imageops.curves."""
     preview = Signal(dict)
 
-    def __init__(self, parent, arr=None, mask=None):
+    def __init__(self, parent, arr=None, mask=None, values=None):
         super().__init__(parent)
         self.setWindowTitle("Curves")
         lay = QVBoxLayout(self)
@@ -611,8 +616,13 @@ class CurvesDialog(QDialog):
         self.graph.selection_changed.connect(self._show_point)
         self.inp.valueChanged.connect(self._spin_changed)
         self.out.valueChanged.connect(self._spin_changed)
-        self._show_point()
         self.timer = QTimer(self, singleShot=True, interval=60, timeout=self._emit)
+        if values:
+            for key, _ in CURVE_CHANNELS:
+                if values.get(key):
+                    self.graph.curves[key] = [tuple(map(int, pt)) for pt in values[key]]
+            self.graph.set_points(self.graph.curves[self.channel.currentData()], self.channel.currentData())
+        self._show_point()
         QTimer.singleShot(0, self._emit)
 
     def _apply_preset(self, i):
