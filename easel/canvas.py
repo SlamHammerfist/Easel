@@ -311,7 +311,7 @@ class CanvasView(QAbstractScrollArea):
                 ed.index >= len(self.doc.layers) or self.doc.layers[ed.index].text is None):
             self.cancel_text()
         x = self.xform
-        if x is not None and not self._xform_internal and (
+        if x is not None and not self._xform_internal and x.get("kind") != "path" and (
                 x["layer"] >= len(self.doc.layers) or self.doc.active != x["layer"]
                 or self.doc.editing_mask != x["editing_mask"]):
             self.cancel_transform("Free Transform was cancelled because the layer changed.")
@@ -905,6 +905,9 @@ class CanvasView(QAbstractScrollArea):
     # ------------------------------------------------------------ paths (Pen, Path Selection, Direct Selection)
     def _paths_changed(self):
         """Keep the drawing state and the selected points valid after any change (undo, panel, file)."""
+        x = self.xform
+        if x is not None and x.get("kind") == "path" and not self._xform_internal:
+            self.cancel_transform("Transforming the path was cancelled because the path changed.")
         vp = self.doc.vpath
         if vp is None:
             self.pen_sub = None
@@ -1315,7 +1318,9 @@ class CanvasView(QAbstractScrollArea):
         self.doc.paths_changed.emit()
 
     def _paint_paths(self, p):
-        vp = self.doc.vpath
+        x = self.xform
+        transforming = x is not None and x.get("kind") == "path"
+        vp = x["preview"] if transforming else self.doc.vpath
         if vp is None:
             return
         tr = self.view_transform()
@@ -1327,7 +1332,13 @@ class CanvasView(QAbstractScrollArea):
         p.drawPath(qp)
         p.setPen(QPen(PATH_COLOR, 1.2))
         p.drawPath(qp)
-        if self.tool not in PATH_TOOLS:
+        if self.tool not in PATH_TOOLS or transforming:
+            if transforming:      # show which points are moving
+                for s, n in x["nodes"]:
+                    a = tr.map(pathlib.anchor(vp["subs"][s]["nodes"][n]))
+                    p.setPen(QPen(PATH_COLOR, 1.2))
+                    p.setBrush(PATH_COLOR)
+                    p.drawRect(QRectF(a.x() - 3, a.y() - 3, 6, 6))
             p.restore()
             return
         # the next curve, following the mouse
@@ -2740,6 +2751,11 @@ class CanvasView(QAbstractScrollArea):
     # source box go: top-left, top-right, bottom-right, bottom-left) drives a preview.
     HANDLE_PARAMS = [(0, 0), (1, 0), (1, 1), (0, 1), (0.5, 0), (1, 0.5), (0.5, 1), (0, 0.5)]
 
+    def transforming_path(self):
+        """Whether Ctrl+T would transform the path (a path tool with a drawn path) rather than pixels."""
+        vp = self.doc.vpath
+        return self.tool in PATH_TOOLS and vp is not None and not pathlib.is_empty(vp)
+
     def begin_transform(self):
         if self.xform is not None:
             return True
@@ -2747,6 +2763,8 @@ class CanvasView(QAbstractScrollArea):
             self._cancel_drag()
         if self.crop_rect is not None:
             self.cancel_crop()
+        if self.transforming_path():
+            return self._begin_path_transform()
         doc = self.doc
         layer = doc.layer
         if layer.is_group:
@@ -2800,6 +2818,50 @@ class CanvasView(QAbstractScrollArea):
                             "Enter applies, Esc cancels.")
         return True
 
+    def _begin_path_transform(self):
+        """Free Transform for the active path: the selected points (with their handles), or all of it."""
+        self.finish_pen()
+        doc = self.doc
+        vp = doc.vpath
+        subs = vp["subs"]
+        nodes = sorted(self.path_sel) or [(s, n) for s, sub in enumerate(subs) for n in range(len(sub["nodes"]))]
+        some = bool(self.path_sel) and len(nodes) < sum(len(sub["nodes"]) for sub in subs)
+        if some:      # the box goes round the chosen points; their handles come along
+            pts = [pathlib.anchor(subs[s]["nodes"][n]) for s, n in nodes]
+            r = QPolygonF(pts).boundingRect()
+        else:         # round the curve itself, not its handles
+            r = pathlib.to_qpath(vp).boundingRect()
+        if r.isNull() and r.width() == 0 and r.height() == 0 and not nodes:
+            return False
+        # a straight line (or one point) has no height or width: give the box some so it can turn and grow
+        if r.width() < 1:
+            r.adjust(-0.5, 0, 0.5, 0)
+        if r.height() < 1:
+            r.adjust(0, -0.5, 0, 0.5)
+        self.xform = {
+            "kind": "path", "src": r, "quad": [r.topLeft(), r.topRight(), r.bottomRight(), r.bottomLeft()],
+            "path0": pathlib.copy_path(vp), "preview": pathlib.copy_path(vp), "nodes": nodes,
+            "index": doc.active_path, "points": some, "sel": None, "angle": 0.0, "smooth": True,
+            "layer": None, "editing_mask": doc.editing_mask, "dirty": QRectF(r),
+        }
+        self.transform_state.emit(True)
+        self._preview_transform()
+        self._update_cursor()
+        self.tool_hint.emit(("Transforming the selected points. " if some else "Transforming the path. ") +
+                            "Drag a handle to resize, outside the box to rotate, inside to move. "
+                            "Enter applies, Esc cancels.")
+        return True
+
+    def _transformed_path(self, m):
+        x = self.xform
+        out = pathlib.copy_path(x["path0"])
+        for s, n in x["nodes"]:
+            nd = out["subs"][s]["nodes"][n]
+            for k in (0, 2, 4):
+                q = m.map(QPointF(nd[k], nd[k + 1]))
+                nd[k], nd[k + 1] = q.x(), q.y()
+        return out
+
     def transform_matrix(self, quad=None):
         x = self.xform
         quad = quad or x["quad"]
@@ -2834,6 +2896,10 @@ class CanvasView(QAbstractScrollArea):
         m = self.transform_matrix()
         if m is None:
             return
+        if x.get("kind") == "path":
+            x["preview"] = self._transformed_path(m)
+            self.viewport().update()
+            return
         big = x["piece"].width() * x["piece"].height() > 4_000_000
         out, mask = self._render_transform(m, x["smooth"] and not (big and self.drag is not None))
         self.override = {x["layer"]: (out, mask) if mask is not None else out}
@@ -2864,6 +2930,25 @@ class CanvasView(QAbstractScrollArea):
         if m is None or unchanged:
             self.cancel_transform()
             return
+        if x.get("kind") == "path":
+            doc = self.doc
+            self._xform_internal = True
+            try:
+                if x["index"] == doc.active_path and x["index"] is not None:
+                    doc.path_edit("Transform Points" if x["points"] else "Transform Path")
+                    new = self._transformed_path(m)
+                    new["name"] = doc.paths[x["index"]]["name"]
+                    doc.paths[x["index"]] = new
+                    self.xform = None
+                    doc.paths_changed.emit()
+                else:
+                    self.xform = None
+            finally:
+                self._xform_internal = False
+                self.transform_state.emit(False)
+                self._update_cursor()
+                self.viewport().update()
+            return
         out, mask = self._render_transform(m, x["smooth"])
         doc = self.doc
         self._xform_internal = True
@@ -2891,13 +2976,15 @@ class CanvasView(QAbstractScrollArea):
                 self.viewport().update()
 
     def cancel_transform(self, why=None):
-        if self.xform is None:
+        x = self.xform
+        if x is None:
             return
         self.xform = None
         if self.drag is not None and self.drag.get("kind") == "xform":
             self.drag = None
-        self.override = None
-        self.comp = self.doc.composite()
+        if x.get("kind") != "path":
+            self.override = None
+            self.comp = self.doc.composite()
         self.transform_state.emit(False)
         self._update_cursor()
         self.viewport().update()
@@ -3031,6 +3118,28 @@ class CanvasView(QAbstractScrollArea):
                 keep = shift != self.opts.keep_aspect
                 x["quad"] = _scale_quad(q0, self.HANDLE_PARAMS[i], d["start"], pt, keep, alt) or q0
         self._preview_transform()
+
+    def flip_transform(self, horizontal=True):
+        """Mirror what's being transformed across the middle of its box."""
+        x = self.xform
+        if x is None:
+            return
+        q = x["quad"]
+        x["quad"] = [q[1], q[0], q[3], q[2]] if horizontal else [q[3], q[2], q[1], q[0]]
+        self._preview_transform()
+        self.viewport().update()
+
+    def rotate_transform(self, degrees):
+        """Turn the box about its centre (90 for a quarter turn clockwise)."""
+        x = self.xform
+        if x is None:
+            return
+        c = sum(x["quad"], QPointF()) / 4
+        rot = QTransform().translate(c.x(), c.y()).rotate(degrees).translate(-c.x(), -c.y())
+        x["quad"] = [rot.map(q) for q in x["quad"]]
+        x["angle"] += degrees
+        self._preview_transform()
+        self.viewport().update()
 
     def nudge_transform(self, dx, dy):
         x = self.xform

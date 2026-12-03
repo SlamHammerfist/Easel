@@ -52,7 +52,8 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
 - **Free Transform** (Ctrl+T): handles on the canvas to move, resize, rotate, skew and distort (perspective) the
   layer, the selected pixels or a layer mask. *Keep proportions* (or Shift, which switches it for one drag) resizes
   width and height together from corners and edges; Shift rotates in 15° steps, Alt resizes from
-  the centre, Ctrl+drag a corner distorts; Enter applies, Esc cancels. Numeric Transform… takes exact values.
+  the centre, Ctrl+drag a corner distorts; Flip H, Flip V, 90° Left and 90° Right buttons; Enter applies, Esc
+  cancels. Numeric Transform… takes exact values.
   Or turn on the Move tool's *Show Transform Controls* and drag a handle directly
 - **Editable text**, typed straight on the canvas: click with the Text tool and type (select with the mouse or
   Shift+arrows; Ctrl+A / C / X / V / Z work inside the text). Esc, Ctrl+Enter, *Done* or a click outside
@@ -132,6 +133,8 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
   removes. Dragging one handle of a smooth point turns the other with it; Alt+drag bends one side only
 - **Paths panel**: every path in the image, with a thumbnail. Choose one to show and edit it, click below the
   list (or press Esc) to put it away; double-click to rename; new, duplicate and delete
+- **Free Transform Path** (Ctrl+T with a path tool): the same box and handles scale, rotate, skew, distort and
+  flip the whole path, or with Direct Selection just the selected points, with their handles
 - **Fill Path** (foreground colour), **Stroke Path…** (paint along it with the Brush, Pencil or Eraser,
   optionally tapering the ends with simulated pen pressure),
   **Load Path as Selection** (Ctrl+Enter) and **Make Path from Selection**, which fits smooth curves to the
@@ -215,6 +218,7 @@ existing installs take the full installer instead.
 .\.venv\Scripts\python tests\recovery_test.py      # crash recovery (crashes a real Easel process)
 .\.venv\Scripts\python tests\guides_test.py        # rulers, guides and snapping
 .\.venv\Scripts\python tests\paths_test.py         # Pen tool, path selection tools, Paths panel
+.\.venv\Scripts\python tests\pathxform_test.py     # Free Transform for paths
 .\.venv\Scripts\python tests\brushes_test.py       # brush settings and pen pressure
 .\.venv\Scripts\python tests\updater_test.py       # update checks and downloads, against a local fake GitHub
 .\.venv\Scripts\python tests\update_apply_test.py  # the real update helper on a copy of dist\EaselApp

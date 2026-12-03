@@ -509,7 +509,7 @@ class MainWindow(QMainWindow):
         e.addSeparator()
         e.addActions([self.act_fill_fg, self.act_fill_bg, self.act_caf, self.act_stroke])
         e.addSeparator()
-        e.addActions([self.act_fill_path, self.act_stroke_path])
+        e.addActions([self.act_fill_path, self.act_stroke_path, self.act_transform])
         i = m.addMenu("&Image")
         adj = i.addMenu("&Adjustments")
         for k in ("brightness", "levels", "curves", "exposure", None, "hue", "balance", "vibrance", None, "auto_levels",
@@ -875,6 +875,7 @@ class MainWindow(QMainWindow):
         for i in range(self.tabs.count()):
             self.tabs.widget(i).set_tool(key)
         self._build_options()
+        self._update_path_actions()
 
     def _tool_key(self, group, cycle):
         cur = self.group_last.get(tuple(group), group[0])
@@ -935,7 +936,9 @@ class MainWindow(QMainWindow):
         tool = self.tool
         v = self.view
         xform = v is not None and v.xform is not None
-        name = QLabel("Free Transform" if xform else TOOLS[tool][0])
+        path_x = xform and v.xform.get("kind") == "path"
+        name = QLabel(("Transform Points" if v.xform["points"] else "Transform Path") if path_x
+                      else "Free Transform" if xform else TOOLS[tool][0])
         name.setObjectName("toolName")
         bar.addWidget(name)
         bar.addSeparator()
@@ -947,17 +950,30 @@ class MainWindow(QMainWindow):
             cancel_b.clicked.connect(lambda: self.view and self.view.cancel_transform())
             bar.addWidget(apply_b)
             bar.addWidget(cancel_b)
-            sm = QCheckBox("Smooth")
-            sm.setToolTip("Smooth (bilinear) resampling. Turn off for crisp pixel art.")
-            sm.setChecked(v.xform["smooth"])
-            sm.toggled.connect(lambda on: self.view and self.view.set_transform_smooth(on))
-            bar.addWidget(sm)
+            if not path_x:
+                sm = QCheckBox("Smooth")
+                sm.setToolTip("Smooth (bilinear) resampling. Turn off for crisp pixel art.")
+                sm.setChecked(v.xform["smooth"])
+                sm.toggled.connect(lambda on: self.view and self.view.set_transform_smooth(on))
+                bar.addWidget(sm)
             lock = QCheckBox("Keep proportions")
             lock.setToolTip("Width and height resize together, from corners and edges.\n"
                             "Hold Shift while dragging to do the opposite.")
             lock.setChecked(o.keep_aspect)
             lock.toggled.connect(lambda on: o.set(keep_aspect=on))
             bar.addWidget(lock)
+            bar.addSeparator()
+            for key, text, tip, fn in (
+                    ("flip_h", "Flip H", "Flip horizontal", lambda: self.view and self.view.flip_transform(True)),
+                    ("flip_v", "Flip V", "Flip vertical", lambda: self.view and self.view.flip_transform(False)),
+                    ("rot_ccw", "90° Left", "Rotate 90° counter-clockwise",
+                     lambda: self.view and self.view.rotate_transform(-90)),
+                    ("rot_cw", "90° Right", "Rotate 90° clockwise", lambda: self.view and self.view.rotate_transform(90))):
+                tb = QPushButton(text)
+                tb.setObjectName("xform_" + key)
+                tb.setToolTip(tip)
+                tb.clicked.connect(fn)
+                bar.addWidget(tb)
             bar.addSeparator()
             l = QLabel("Shift: switch proportions / 15° steps · Alt: from the centre · Ctrl: distort / skew")
             l.setToolTip("Drag a corner or edge to resize, outside the box to rotate, inside to move; arrow keys "
@@ -1382,6 +1398,9 @@ class MainWindow(QMainWindow):
         for a in (self.act_dup_path, self.act_rename_path, self.act_delete_path):
             a.setEnabled(vp is not None)
         self.act_sel_path.setEnabled(d.selection is not None)
+        on_path = self.view is not None and self.view.transforming_path()
+        self.act_transform.setText("Free Transform &Path" if on_path else "Free &Transform")
+        self.act_transform.setEnabled(on_path or not d.layer.is_group)
 
     def hint(self, text):
         self.st_hint.setText(text)
@@ -2249,10 +2268,16 @@ class MainWindow(QMainWindow):
         self.hint("Editing the layer mask: black hides, white shows." if on else "Editing the layer's pixels.")
 
     # ------------------------------------------------------------ layers
-    @_need_pixels
+    @_need_doc
     def free_transform(self):
-        if self.view is not None:
-            self.view.begin_transform()
+        """Ctrl+T: the layer's pixels, or with a path tool, the active path (or its selected points)."""
+        v = self.view
+        if v is None:
+            return
+        if not v.transforming_path() and self.doc.layer.is_group:
+            self.group_hint()
+            return
+        v.begin_transform()
 
     @_need_pixels
     def transform(self):
@@ -2567,7 +2592,7 @@ class MainWindow(QMainWindow):
                        "Ctrl+\\ edit mask / pixels · Shift+click mask thumbnail turns it off"),
             ("Paths", "Pen: click for corners, drag for curves, click the first point to close, Enter finishes · "
                       "Ctrl edits points · Alt+click a point switches corner / curve · Ctrl+Enter loads the path "
-                      "as a selection"),
+                      "as a selection · Ctrl+T transforms the path (or the selected points)"),
             ("Adjust", "Ctrl+L levels · Ctrl+M curves · Ctrl+U hue/saturation · Ctrl+B colour balance · Ctrl+I invert · "
                        "Ctrl+Shift+U desaturate · Ctrl+Shift+L auto levels"),
             ("View", "Ctrl+wheel or Ctrl +/- zoom · Ctrl+0 fit · Ctrl+1 100% · hold Space to pan · F11 full screen · "
