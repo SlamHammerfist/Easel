@@ -1,4 +1,4 @@
-"""Retouch brushes: Blur, Sharpen, Smudge, Dodge, Burn and Sponge.
+"""Retouch brushes: Blur, Sharpen, Smudge, Dodge, Burn, Sponge, and the Background Eraser.
 
 Unlike the paint brushes, these change the pixels already under the brush. A stroke keeps a float copy of
 the layer (premultiplied, padded so the brush never runs off the edge) and each dab changes it in place
@@ -11,12 +11,14 @@ import numpy as np
 
 from . import imageops as ops
 
-RETOUCH_TOOLS = ("blur", "sharpen", "smudge", "dodge", "burn", "sponge")
+RETOUCH_TOOLS = ("blur", "sharpen", "smudge", "dodge", "burn", "sponge", "bg_eraser")
+STRENGTH_TOOLS = RETOUCH_TOOLS[:6]          # the ones with a Strength setting
 LABELS = {"blur": "Blur", "sharpen": "Sharpen", "smudge": "Smudge", "dodge": "Dodge", "burn": "Burn",
-          "sponge": "Sponge"}
-# how much one dab does at 100% strength (dabs overlap, so these add up along a stroke)
+          "sponge": "Sponge", "bg_eraser": "Background Eraser"}
 TILE = 64
-RATE = {"blur": 0.5, "sharpen": 0.12, "smudge": 1.0, "dodge": 0.12, "burn": 0.12, "sponge": 0.12}
+# how much one dab does at 100% strength (dabs overlap, so these add up along a stroke)
+RATE = {"blur": 0.5, "sharpen": 0.12, "smudge": 1.0, "dodge": 0.12, "burn": 0.12, "sponge": 0.12,
+        "bg_eraser": 1.0}
 
 
 def tip_weights(diameter, hardness):
@@ -55,8 +57,15 @@ class RetouchStroke:
     """One stroke of a retouch tool over a layer image."""
 
     def __init__(self, tool, image, size, hardness, strength, selection=None, locked=False,
-                 tone="midtones", sponge="desaturate"):
+                 tone="midtones", sponge="desaturate", tolerance=32, sampling="continuous",
+                 limits="contiguous", protect=None):
         self.tool = tool
+        # background eraser: erase colours near the one under the brush centre
+        self.tolerance = tolerance
+        self.sampling = sampling           # continuous | once
+        self.limits = limits               # contiguous | discontiguous
+        self.protect = None if protect is None else np.array(protect[:3], np.float32)   # RGB never erased
+        self.ref = None                    # the colour being erased
         self.size = max(1, size)
         self.strength = max(0.0, min(1.0, strength))
         self.tone = tone
@@ -113,7 +122,7 @@ class RetouchStroke:
 
     def spacing(self):
         # smudge needs close dabs to drag a smooth trail; the others build up evenly at 20%
-        return max(1.0, self.size * (0.05 if self.tool == "smudge" else 0.2))
+        return max(1.0, self.size * {"smudge": 0.05, "bg_eraser": 0.1}.get(self.tool, 0.2))
 
     def dab_rect(self, x, y):
         """(x0, y0, x1, y1) of the dab centred at (x, y), in image pixels (may run past the edges)."""
@@ -140,7 +149,11 @@ class RetouchStroke:
         tool = self.tool
         if invert and tool in ("dodge", "burn"):
             tool = "burn" if tool == "dodge" else "dodge"
-        if tool in ("blur", "sharpen"):
+        if tool == "bg_eraser":
+            new = self._bg_erase(region, wgt)
+            if new is None:
+                return None
+        elif tool in ("blur", "sharpen"):
             big = self.work[sy0 - r - 1:sy0 + self.n + r + 1, sx0 - r - 1:sx0 + self.n + r + 1]
             blurred = _box_blur(big, r)[r + 1:r + 1 + self.n, r + 1:r + 1 + self.n]
             if tool == "blur":
@@ -193,6 +206,36 @@ class RetouchStroke:
             new[..., 3:4] = oa
         self.work[sl] = new
         return x0, y0, x1, y1
+
+    def _bg_erase(self, region, wgt):
+        n = self.n
+        a = region[..., 3]
+        rgb = region[..., :3] * 255.0 / np.where(a > 0, a, 1.0)[..., None]
+        c = n // 2
+        first = not getattr(self, "_sampled", False)
+        self._sampled = True
+        if first or self.sampling == "continuous":
+            # Once: only the colour where the stroke starts (if that is already transparent, the stroke
+            # erases nothing). Continuous: the colour under the centre now, or the last one over a hole.
+            if a[c, c] >= 1:
+                self.ref = rgb[c, c].copy()
+        if self.ref is None:
+            return None
+        return self._erase_with(region, rgb, a, wgt, c)
+
+    def _erase_with(self, region, rgb, a, wgt, c):
+        tol = float(self.tolerance)
+        soft = max(2.0, tol * 0.25)
+        d = np.abs(rgb - self.ref).max(-1)
+        match = np.clip((tol + soft - d) / soft, 0.0, 1.0)
+        match[a <= 0] = 0.0
+        if self.limits == "contiguous":
+            match *= ops.connected_mask(match > 0, c, c) if match[c, c] > 0 else 0.0
+        if self.protect is not None:
+            dp = np.abs(rgb - self.protect).max(-1)
+            match *= np.clip((dp - 8.0) / 8.0, 0.0, 1.0)
+        keep = 1.0 - wgt * match
+        return region * keep[..., None]
 
     def image_rect(self, x0, y0, x1, y1):
         """Clip a rect to the image; returns (x0, y0, x1, y1) or None."""

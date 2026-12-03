@@ -124,6 +124,37 @@ def _draw_tool(name, p, c):
         p.drawPath(path)
         p.drawLine(QPointF(8.5, 10.5), QPointF(14.5, 16.5))
         p.drawLine(QPointF(9, 20), QPointF(21, 20))
+    elif name in ("bg_eraser", "magic_eraser"):
+        # the eraser block, plus scissors-dashes (background) or sparkles (magic)
+        path = QPainterPath(QPointF(8, 19))
+        path.lineTo(3.5, 14.5)
+        path.lineTo(11.5, 6.5)
+        path.lineTo(16, 11)
+        path.lineTo(8, 19)
+        p.drawPath(path)
+        p.drawLine(QPointF(7.5, 10.5), QPointF(12, 15))
+        if name == "bg_eraser":
+            pen = QPen(QColor(c), 1.5, Qt.CustomDashLine, Qt.FlatCap)
+            pen.setDashPattern([1.6, 1.4])
+            p.setPen(pen)
+            p.drawEllipse(QRectF(13, 13, 8, 8))
+        else:
+            _pen(p, c, 1.4)
+            for a, b in (((18, 2.5), (18, 7.5)), ((15.5, 5), (20.5, 5)), ((20.5, 11), (20.5, 15)),
+                         ((18.5, 13), (22.5, 13))):
+                p.drawLine(QPointF(*a), QPointF(*b))
+    elif name == "heal":
+        # a sticking plaster, diagonal
+        p.save()
+        p.translate(12, 12)
+        p.rotate(-45)
+        p.drawRoundedRect(QRectF(-10, -4, 20, 8), 4, 4)
+        p.drawRect(QRectF(-3.5, -4, 7, 8))
+        p.setBrush(QColor(c))
+        p.setPen(Qt.NoPen)
+        for x, y in ((-1.6, -1.5), (1.6, -1.5), (-1.6, 1.5), (1.6, 1.5)):
+            p.drawEllipse(QPointF(x, y), 0.7, 0.7)
+        p.restore()
     elif name == "fill":
         path = QPainterPath(QPointF(10, 3))
         path.lineTo(18, 11)
@@ -237,7 +268,7 @@ def _draw_tool(name, p, c):
 
 TOOL_ICONS = {"move", "rect_select", "ellipse_select", "lasso", "wand", "crop", "eyedropper", "brush",
               "pencil", "eraser", "fill", "gradient", "clone", "smudge", "blur", "sharpen", "dodge",
-              "burn", "sponge", "text", "rect",
+              "burn", "sponge", "bg_eraser", "magic_eraser", "heal", "text", "rect",
               "ellipse", "line", "arrow", "zoom", "hand", "mask"}
 
 

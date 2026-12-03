@@ -1,14 +1,17 @@
 """The canvas: shows a document zoomed and scrolled, and runs the painting / selection tools."""
 import math
 
+import numpy as np
+
 from PySide6.QtCore import QEvent, QLineF, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal, QObject
 from PySide6.QtGui import (
     QBrush, QColor, QCursor, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF,
-    QRadialGradient, QConicalGradient, QTransform,
+    QRadialGradient, QConicalGradient, QGuiApplication, QTransform,
 )
 from PySide6.QtWidgets import QAbstractScrollArea
 
-from .retouch import LABELS as RETOUCH_LABELS, RETOUCH_TOOLS, RetouchStroke
+from .retouch import LABELS as RETOUCH_LABELS, RETOUCH_TOOLS, STRENGTH_TOOLS, RetouchStroke
+from .heal import spot_heal
 from . import imageops as ops
 from . import text as textlib
 from . import theme
@@ -16,7 +19,7 @@ from .textedit import TextEditor
 from .document import mask_to_path, new_image, new_mask, rect_path
 from .imageops import LAYER_FORMAT
 
-PAINT_TOOLS = ("brush", "pencil", "eraser", "clone") + RETOUCH_TOOLS
+PAINT_TOOLS = ("brush", "pencil", "eraser", "clone", "heal") + RETOUCH_TOOLS
 SIZE_TOOLS = PAINT_TOOLS
 SHAPE_TOOLS = ("rect", "ellipse", "line", "arrow")
 SELECT_TOOLS = ("rect_select", "ellipse_select", "lasso", "wand")
@@ -57,6 +60,10 @@ class ToolOptions(QObject):
         self.strength = 0.5             # retouch brushes (blur, sharpen, smudge, dodge, burn, sponge)
         self.tone = "midtones"          # dodge / burn: shadows | midtones | highlights
         self.sponge = "desaturate"      # sponge: desaturate | saturate
+        self.bg_sampling = "continuous"  # background eraser: continuous | once
+        self.bg_limits = "contiguous"    # background eraser: contiguous | discontiguous
+        self.bg_tolerance = 50
+        self.protect_fg = False          # background eraser: never erase the foreground colour
 
     def set(self, **kw):
         for k, v in kw.items():
@@ -718,7 +725,7 @@ class CanvasView(QAbstractScrollArea):
             self.viewport().update()
             return
         layer = self.doc.layer
-        if tool in PAINT_TOOLS + ("fill", "gradient") + SHAPE_TOOLS + ("move",) and not layer.visible:
+        if tool in PAINT_TOOLS + ("fill", "gradient", "magic_eraser") + SHAPE_TOOLS + ("move",) and not layer.visible:
             self.tool_hint.emit("The current layer is hidden. Show it to paint on it.")
             return
         if tool in PAINT_TOOLS:
@@ -734,6 +741,8 @@ class CanvasView(QAbstractScrollArea):
             self._wand(pt, self._sel_mode(mods))
         elif tool == "fill":
             self._fill(pt)
+        elif tool == "magic_eraser":
+            self._magic_erase(pt)
         elif tool == "gradient":
             self.drag = {"kind": "gradient", "start": pt, "end": pt, "base": QImage(self.doc.target)}
         elif tool in SHAPE_TOOLS:
@@ -838,7 +847,10 @@ class CanvasView(QAbstractScrollArea):
             self._preview_transform()     # full quality now the drag is over
             return
         if kind == "stroke":
-            self._commit(d["label"], d["img"])
+            if self.tool == "heal" and "retouch" not in d:
+                self._finish_heal(d)
+            else:
+                self._commit(d["label"], d["img"])
         elif kind == "select":
             self._finish_select(d)
         elif kind == "gradient":
@@ -917,7 +929,8 @@ class CanvasView(QAbstractScrollArea):
         tool = self.tool
         if tool in RETOUCH_TOOLS:
             return self._begin_retouch(pt, line_from_last, alt)
-        label = {"brush": "Brush", "pencil": "Pencil", "eraser": "Eraser", "clone": "Clone Stamp"}[tool]
+        label = {"brush": "Brush", "pencil": "Pencil", "eraser": "Eraser", "clone": "Clone Stamp",
+                 "heal": "Spot Healing Brush"}[tool]
         base = QImage(self.doc.target)
         stroke = new_image(self.doc.width, self.doc.height)
         if tool == "pencil":
@@ -937,8 +950,11 @@ class CanvasView(QAbstractScrollArea):
     def _begin_retouch(self, pt, line_from_last, alt=False):
         o, d = self.opts, self.doc
         base = QImage(d.target)
-        rs = RetouchStroke(self.tool, base, o.size, o.hardness, o.strength, d.selection_mask(), d.target_locked,
-                           o.tone, o.sponge)
+        bg = self.tool == "bg_eraser"
+        rs = RetouchStroke(self.tool, base, o.size, o.hardness, 1.0 if bg else o.strength, d.selection_mask(),
+                           d.target_locked, o.tone, o.sponge, tolerance=o.bg_tolerance, sampling=o.bg_sampling,
+                           limits=o.bg_limits,
+                           protect=o.primary.getRgb() if bg and o.protect_fg else None)
         self.drag = {"kind": "stroke", "label": RETOUCH_LABELS[self.tool], "base": base, "img": base.copy(),
                      "last": pt, "residue": 0.0, "retouch": rs, "invert": alt}
         last = getattr(self, "_last_stroke_end", None)
@@ -973,7 +989,9 @@ class CanvasView(QAbstractScrollArea):
             q.end()
             p.drawImage(QPointF(pt.x() - tip.width() / 2, pt.y() - tip.height() / 2), piece)
         else:
-            if tool != "eraser":
+            if tool == "heal":
+                color = QColor(0, 0, 0)
+            elif tool != "eraser":
                 color = QColor(o.primary)
             elif self.doc.editing_mask:
                 color = QColor(o.secondary)
@@ -1043,7 +1061,10 @@ class CanvasView(QAbstractScrollArea):
         if self.doc.selection is not None:
             p.setClipPath(self.doc.selection)
         p.setOpacity(self.opts.opacity)
-        if self.tool == "eraser" and not self.doc.editing_mask:
+        if self.tool == "heal":
+            p.setOpacity(0.4)       # show where will be healed; the healing happens on release
+            p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+        elif self.tool == "eraser" and not self.doc.editing_mask:
             p.setCompositionMode(QPainter.CompositionMode_DestinationOut)
         elif self.doc.target_locked:
             p.setCompositionMode(QPainter.CompositionMode_SourceAtop)
@@ -1054,6 +1075,65 @@ class CanvasView(QAbstractScrollArea):
         d.setdefault("bounds", rect)
         d["bounds"] = d["bounds"].united(rect)
         self._set_preview(img, rect)
+
+    # ------------------------------------------------------------ spot healing
+    def _finish_heal(self, d):
+        """Replace the painted-over area with texture from nearby (see heal.py)."""
+        mask = ops.to_array(d["stroke"])[..., 3].astype(np.float32) / 255.0
+        painted = mask > 0.02
+        sel = self.doc.selection_mask()
+        if sel is not None:
+            mask *= sel.astype(np.float32) / 255.0
+        if not (mask > 0.02).any():
+            self._cancel_preview()
+            return
+        QGuiApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            out = spot_heal(ops.to_array(d["base"]), mask, keep_alpha=self.doc.target_locked, avoid=painted)
+        finally:
+            QGuiApplication.restoreOverrideCursor()
+        self._commit("Spot Healing Brush", ops.to_qimage(out))
+
+    # ------------------------------------------------------------ magic eraser
+    def _magic_erase(self, pt):
+        """Erase the area of similar colour around the click (like the Paint Bucket, but erasing)."""
+        x, y = int(pt.x()), int(pt.y())
+        d, o = self.doc, self.opts
+        if not (0 <= x < d.width and 0 <= y < d.height):
+            return
+        src = d.composite() if o.sample_merged else d.target
+        mask = ops.flood_mask(ops.to_array(src), x, y, o.tolerance, o.contiguous)
+        if not mask.any():
+            return
+        alpha = mask.astype(np.float32)
+        if o.antialias:
+            # soften the edge by a pixel
+            p = np.pad(alpha, 1, mode="edge")
+            alpha = sum(p[dy:dy + d.height, dx:dx + d.width] for dy in range(3) for dx in range(3)) / 9.0
+        a = np.zeros((d.height, d.width, 4), np.uint8)
+        a[..., 3] = np.clip(alpha * 255 + 0.5, 0, 255).astype(np.uint8)
+        stamp = ops.to_qimage(a)
+        out = QImage(d.target).copy()
+        p = QPainter(out)
+        if d.selection is not None:
+            p.setClipPath(d.selection)
+        p.setOpacity(o.opacity)
+        if d.editing_mask or d.target_locked:
+            # can't make pixels transparent here: paint the background colour instead
+            col = new_image(d.width, d.height)
+            col.fill(o.secondary if not d.editing_mask else QColor(0, 0, 0))
+            q = QPainter(col)
+            q.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+            q.drawImage(0, 0, stamp)
+            q.end()
+            p.setCompositionMode(QPainter.CompositionMode_SourceAtop if d.target_locked
+                                 else QPainter.CompositionMode_SourceOver)
+            p.drawImage(0, 0, col)
+        else:
+            p.setCompositionMode(QPainter.CompositionMode_DestinationOut)
+            p.drawImage(0, 0, stamp)
+        p.end()
+        self._commit("Magic Eraser", out)
 
     # ------------------------------------------------------------ fill
     def _fill(self, pt):

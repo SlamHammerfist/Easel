@@ -440,6 +440,11 @@ def flood_mask(arr, x, y, tolerance, contiguous=True):
     sim = similar_mask(arr, x, y, tolerance)
     if not contiguous:
         return sim
+    return connected_mask(sim, x, y)
+
+
+def connected_mask(sim, x, y):
+    """(h, w) bool: the part of `sim` (bool) connected to (x, y), 4-way. Scanline fill over runs."""
     h, w = sim.shape
     padded = np.zeros((h, w + 2), np.int8)
     padded[:, 1:-1] = sim

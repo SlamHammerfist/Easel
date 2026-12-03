@@ -22,7 +22,7 @@ from . import theme
 from . import text as textlib
 from .log import log, log_dir
 from .canvas import PAINT_TOOLS, SHAPE_TOOLS, CanvasView, ToolOptions
-from .retouch import RETOUCH_TOOLS
+from .retouch import STRENGTH_TOOLS
 from .chrome import FloatPanel, ToolGroupButton, icon_file
 from .document import Document, mask_to_path, new_image, rect_path
 from .icons import app_icon, icon
@@ -42,6 +42,9 @@ TOOLS = {
     "pencil": ("Pencil", "Paint hard-edged pixels (B)"),
     "clone": ("Clone Stamp", "Copy pixels from one place to another (S). Alt+click sets the source"),
     "eraser": ("Eraser", "Erase to transparency (E)"),
+    "bg_eraser": ("Background Eraser", "Erase the colour under the brush centre, keeping edges of other colours (E)"),
+    "magic_eraser": ("Magic Eraser", "Click to erase an area of similar colour (E)"),
+    "heal": ("Spot Healing Brush", "Paint over blemishes and specks to blend them away (J)"),
     "blur": ("Blur", "Soften the pixels you paint over (R)"),
     "sharpen": ("Sharpen", "Sharpen the pixels you paint over (R)"),
     "smudge": ("Smudge", "Push and smear colours as you drag (R)"),
@@ -59,11 +62,12 @@ TOOLS = {
     "zoom": ("Zoom", "Click to zoom in, Alt+click to zoom out (Z)"),
 }
 TOOL_GROUPS = [["move"], None, ["rect_select", "ellipse_select"], ["lasso"], ["wand"], ["crop"], None,
-               ["brush", "pencil"], ["clone"], ["eraser"], ["fill", "gradient"],
+               ["brush", "pencil"], ["heal"], ["clone"], ["eraser", "bg_eraser", "magic_eraser"], ["fill", "gradient"],
                ["blur", "sharpen", "smudge"], ["dodge", "burn", "sponge"], None,
                ["text"], ["rect", "ellipse", "line", "arrow"], ["eyedropper"], None, ["hand"], ["zoom"]]
 TOOL_KEYS = {"V": ["move"], "M": ["rect_select", "ellipse_select"], "L": ["lasso"], "W": ["wand"], "C": ["crop"],
-             "I": ["eyedropper"], "B": ["brush", "pencil"], "S": ["clone"], "E": ["eraser"],
+             "I": ["eyedropper"], "B": ["brush", "pencil"], "S": ["clone"], "E": ["eraser", "bg_eraser", "magic_eraser"],
+             "J": ["heal"],
              "R": ["blur", "sharpen", "smudge"], "O": ["dodge", "burn", "sponge"],
              "G": ["fill", "gradient"], "T": ["text"], "U": ["rect", "ellipse", "line", "arrow"], "H": ["hand"],
              "Z": ["zoom"]}
@@ -726,7 +730,7 @@ class MainWindow(QMainWindow):
         self._build_options()
 
     def _set_opacity(self, v):
-        if self.tool in RETOUCH_TOOLS:
+        if self.tool in STRENGTH_TOOLS:
             self.opts.set(strength=v)
         else:
             self.opts.set(opacity=v)
@@ -847,7 +851,30 @@ class MainWindow(QMainWindow):
             spin("Size", 1, 2000, o.size, " px", lambda v: o.set(size=v), slider=True)
             if tool != "pencil":
                 spin("Hardness", 0, 100, o.hardness * 100, "%", lambda v: o.set(hardness=v / 100))
-            if tool in RETOUCH_TOOLS:
+            if tool == "heal":
+                bar.addSeparator()
+                hint("Paint over a spot or blemish; it blends away when you let go.  [ ] change size.")
+                return
+            if tool == "bg_eraser":
+                def combo(label, items, cur, key, tip):
+                    bar.addWidget(QLabel(label))
+                    c = QComboBox()
+                    for k, text in items:
+                        c.addItem(text, k)
+                    c.setCurrentIndex(max(0, c.findData(cur)))
+                    c.setToolTip(tip)
+                    c.currentIndexChanged.connect(lambda i, c=c: o.set(**{key: c.currentData()}))
+                    bar.addWidget(c)
+                spin("Tolerance", 0, 255, o.bg_tolerance, "", lambda v: o.set(bg_tolerance=v))
+                combo("Sampling", (("continuous", "Continuous"), ("once", "Once")), o.bg_sampling, "bg_sampling",
+                      "Continuous: erase whatever colour is under the brush centre as you move.\n"
+                      "Once: keep erasing the colour you first clicked on.")
+                combo("Limits", (("contiguous", "Contiguous"), ("discontiguous", "Discontiguous")), o.bg_limits,
+                      "bg_limits", "Contiguous: only matching areas touching the brush centre.\n"
+                                   "Discontiguous: every matching pixel under the brush.")
+                check("Protect foreground colour", o.protect_fg, lambda v: o.set(protect_fg=v))
+                return
+            if tool in STRENGTH_TOOLS:
                 spin("Strength", 1, 100, o.strength * 100, "%", lambda v: o.set(strength=v / 100))
                 if tool in ("dodge", "burn"):
                     bar.addWidget(QLabel("Range"))
@@ -887,6 +914,12 @@ class MainWindow(QMainWindow):
             spin("Tolerance", 0, 255, o.tolerance, "", lambda v: o.set(tolerance=v))
             check("Contiguous", o.contiguous, lambda v: o.set(contiguous=v))
             check("Sample all layers", o.sample_merged, lambda v: o.set(sample_merged=v))
+        elif tool == "magic_eraser":
+            spin("Tolerance", 0, 255, o.tolerance, "", lambda v: o.set(tolerance=v))
+            spin("Opacity", 1, 100, o.opacity * 100, "%", lambda v: o.set(opacity=v / 100))
+            check("Contiguous", o.contiguous, lambda v: o.set(contiguous=v))
+            check("Sample all layers", o.sample_merged, lambda v: o.set(sample_merged=v))
+            check("Smooth edges", o.antialias, lambda v: o.set(antialias=v))
         elif tool == "fill":
             spin("Tolerance", 0, 255, o.tolerance, "", lambda v: o.set(tolerance=v))
             spin("Opacity", 1, 100, o.opacity * 100, "%", lambda v: o.set(opacity=v / 100))
@@ -965,7 +998,8 @@ class MainWindow(QMainWindow):
                          ("gradient", str), ("gradient_transparent", bool), ("antialias", bool),
                          ("show_controls", bool), ("keep_aspect", bool), ("text_family", str),
                          ("text_size", int), ("text_bold", bool), ("text_italic", bool), ("text_align", str),
-                         ("text_aa", bool), ("strength", float), ("tone", str), ("sponge", str)):
+                         ("text_aa", bool), ("strength", float), ("tone", str), ("sponge", str),
+                         ("bg_sampling", str), ("bg_limits", str), ("bg_tolerance", int), ("protect_fg", bool)):
             v = s.value("tools/" + key)
             if v is not None:
                 try:
@@ -982,7 +1016,7 @@ class MainWindow(QMainWindow):
         for key in ("size", "hardness", "opacity", "tolerance", "contiguous", "sample_merged", "line_width",
                     "shape_mode", "gradient", "gradient_transparent", "antialias", "show_controls",
                     "keep_aspect", "text_family", "text_size", "text_bold", "text_italic", "text_align", "text_aa",
-                    "strength", "tone", "sponge"):
+                    "strength", "tone", "sponge", "bg_sampling", "bg_limits", "bg_tolerance", "protect_fg"):
             self.settings.setValue("tools/" + key, getattr(o, key))
         self.settings.setValue("tools/primary", o.primary.name())
         self.settings.setValue("tools/secondary", o.secondary.name())
@@ -1895,7 +1929,7 @@ class MainWindow(QMainWindow):
     def show_shortcuts(self):
         rows = [
             ("Tools", "V move · M marquee · L lasso · W magic wand · C crop · I eyedropper · B brush/pencil · "
-                      "S clone · E eraser · R blur/sharpen/smudge · O dodge/burn/sponge · G bucket/gradient · T text · U shapes · H hand · Z zoom "
+                      "J spot healing · S clone · E eraser / background / magic eraser · R blur/sharpen/smudge · O dodge/burn/sponge · G bucket/gradient · T text · U shapes · H hand · Z zoom "
                       "(Shift+letter cycles a group)"),
             ("Brush", "[ / ] size · Shift+[ / ] hardness · 1–0 opacity · Alt+click picks a colour · "
                       "Shift+click draws a straight line"),

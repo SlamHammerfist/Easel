@@ -71,6 +71,11 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
   reflected, angle), Text (T), Rectangle / Ellipse / Line / Arrow (U), Eyedropper (I), Hand (H / Space), Zoom (Z)
 - Retouching by painting: Blur / Sharpen / Smudge (R) and Dodge / Burn / Sponge (O), with a strength setting,
   a tonal range for Dodge and Burn, and Saturate / Desaturate for Sponge. Alt swaps Dodge and Burn
+- **Spot Healing Brush** (J): paint over a blemish or speck and it blends away when you let go, using texture
+  from nearby with the colour matched to its surroundings
+- **Background Eraser** and **Magic Eraser** (E, with the Eraser): the Background Eraser erases the colour under
+  the brush centre while keeping edges of other colours (tolerance, sampling Continuous / Once, Contiguous /
+  Discontiguous, Protect foreground colour); the Magic Eraser erases an area of similar colour with one click
 - Selections combine: Shift adds, Alt subtracts, Shift+Alt intersects; grow, shrink, feather, inverse,
   select layer pixels. Painting, fills and filters stay inside the selection.
 
@@ -128,6 +133,7 @@ existing installs take the full installer instead.
 .\.venv\Scripts\python tests\curves_test.py        # curves
 .\.venv\Scripts\python tests\delete_test.py        # the Delete key
 .\.venv\Scripts\python tests\retouch_test.py       # blur, sharpen, smudge, dodge, burn, sponge
+.\.venv\Scripts\python tests\heal_test.py          # spot healing, background and magic erasers
 .\.venv\Scripts\python tests\updater_test.py       # update checks and downloads, against a local fake GitHub
 .\.venv\Scripts\python tests\update_apply_test.py  # the real update helper on a copy of dist\EaselApp
 ```
