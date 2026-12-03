@@ -169,9 +169,30 @@ def _draw_tool(name, p, c):
         drop.cubicTo(15.5, 21.5, 19, 19.5, 19, 15.5)
         drop.cubicTo(19, 14, 18, 11, 12, 3)
         p.drawPath(drop)
+    elif name == "sharpen":
+        # a sharp cone point
+        path = QPainterPath(QPointF(12, 2.5))
+        path.lineTo(18.5, 19)
+        path.cubicTo(16, 21.5, 8, 21.5, 5.5, 19)
+        path.closeSubpath()
+        p.drawPath(path)
     elif name == "dodge":
         p.drawEllipse(QRectF(5, 3, 14, 14))
         p.drawLine(QPointF(12, 17), QPointF(12, 22))
+    elif name == "burn":
+        # a hand pinched into an "O": a ring with a filled lower half
+        p.drawEllipse(QRectF(5, 5, 14, 14))
+        p.setBrush(QColor(c))
+        path = QPainterPath(QPointF(5, 12))
+        path.arcTo(QRectF(5, 5, 14, 14), 180, 180)
+        path.closeSubpath()
+        p.drawPath(path)
+    elif name == "sponge":
+        p.drawRoundedRect(QRectF(4, 6, 16, 12), 4, 4)
+        p.setBrush(QColor(c))
+        p.setPen(Qt.NoPen)
+        for x, y in ((8.5, 10), (13.5, 9.5), (16, 13.5), (10.5, 14.5)):
+            p.drawEllipse(QPointF(x, y), 1.3, 1.3)
     elif name == "text":
         f = QFont("Segoe UI", 1)
         f.setPixelSize(19)
@@ -215,7 +236,8 @@ def _draw_tool(name, p, c):
 
 
 TOOL_ICONS = {"move", "rect_select", "ellipse_select", "lasso", "wand", "crop", "eyedropper", "brush",
-              "pencil", "eraser", "fill", "gradient", "clone", "smudge", "blur", "dodge", "text", "rect",
+              "pencil", "eraser", "fill", "gradient", "clone", "smudge", "blur", "sharpen", "dodge",
+              "burn", "sponge", "text", "rect",
               "ellipse", "line", "arrow", "zoom", "hand", "mask"}
 
 

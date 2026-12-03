@@ -69,6 +69,8 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
   sample all layers), Crop (C)
 - Brush and Pencil (B), Clone Stamp (S), Eraser (E), Paint Bucket and Gradient (G: linear, radial,
   reflected, angle), Text (T), Rectangle / Ellipse / Line / Arrow (U), Eyedropper (I), Hand (H / Space), Zoom (Z)
+- Retouching by painting: Blur / Sharpen / Smudge (R) and Dodge / Burn / Sponge (O), with a strength setting,
+  a tonal range for Dodge and Burn, and Saturate / Desaturate for Sponge. Alt swaps Dodge and Burn
 - Selections combine: Shift adds, Alt subtracts, Shift+Alt intersects; grow, shrink, feather, inverse,
   select layer pixels. Painting, fills and filters stay inside the selection.
 
@@ -125,6 +127,7 @@ existing installs take the full installer instead.
 .\.venv\Scripts\python tests\text_test.py          # editable text layers
 .\.venv\Scripts\python tests\curves_test.py        # curves
 .\.venv\Scripts\python tests\delete_test.py        # the Delete key
+.\.venv\Scripts\python tests\retouch_test.py       # blur, sharpen, smudge, dodge, burn, sponge
 .\.venv\Scripts\python tests\updater_test.py       # update checks and downloads, against a local fake GitHub
 .\.venv\Scripts\python tests\update_apply_test.py  # the real update helper on a copy of dist\EaselApp
 ```

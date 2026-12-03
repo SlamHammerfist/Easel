@@ -22,6 +22,7 @@ from . import theme
 from . import text as textlib
 from .log import log, log_dir
 from .canvas import PAINT_TOOLS, SHAPE_TOOLS, CanvasView, ToolOptions
+from .retouch import RETOUCH_TOOLS
 from .chrome import FloatPanel, ToolGroupButton, icon_file
 from .document import Document, mask_to_path, new_image, rect_path
 from .icons import app_icon, icon
@@ -41,6 +42,12 @@ TOOLS = {
     "pencil": ("Pencil", "Paint hard-edged pixels (B)"),
     "clone": ("Clone Stamp", "Copy pixels from one place to another (S). Alt+click sets the source"),
     "eraser": ("Eraser", "Erase to transparency (E)"),
+    "blur": ("Blur", "Soften the pixels you paint over (R)"),
+    "sharpen": ("Sharpen", "Sharpen the pixels you paint over (R)"),
+    "smudge": ("Smudge", "Push and smear colours as you drag (R)"),
+    "dodge": ("Dodge", "Lighten the pixels you paint over (O). Alt burns instead"),
+    "burn": ("Burn", "Darken the pixels you paint over (O). Alt dodges instead"),
+    "sponge": ("Sponge", "Add or remove colour saturation by painting (O)"),
     "fill": ("Paint Bucket", "Fill an area of similar colour (G)"),
     "gradient": ("Gradient", "Drag to draw a gradient (G). Shift snaps to 45°"),
     "text": ("Text", "Click to add text on a new layer (T)"),
@@ -52,10 +59,12 @@ TOOLS = {
     "zoom": ("Zoom", "Click to zoom in, Alt+click to zoom out (Z)"),
 }
 TOOL_GROUPS = [["move"], None, ["rect_select", "ellipse_select"], ["lasso"], ["wand"], ["crop"], None,
-               ["brush", "pencil"], ["clone"], ["eraser"], ["fill", "gradient"], None,
+               ["brush", "pencil"], ["clone"], ["eraser"], ["fill", "gradient"],
+               ["blur", "sharpen", "smudge"], ["dodge", "burn", "sponge"], None,
                ["text"], ["rect", "ellipse", "line", "arrow"], ["eyedropper"], None, ["hand"], ["zoom"]]
 TOOL_KEYS = {"V": ["move"], "M": ["rect_select", "ellipse_select"], "L": ["lasso"], "W": ["wand"], "C": ["crop"],
              "I": ["eyedropper"], "B": ["brush", "pencil"], "S": ["clone"], "E": ["eraser"],
+             "R": ["blur", "sharpen", "smudge"], "O": ["dodge", "burn", "sponge"],
              "G": ["fill", "gradient"], "T": ["text"], "U": ["rect", "ellipse", "line", "arrow"], "H": ["hand"],
              "Z": ["zoom"]}
 
@@ -717,7 +726,10 @@ class MainWindow(QMainWindow):
         self._build_options()
 
     def _set_opacity(self, v):
-        self.opts.set(opacity=v)
+        if self.tool in RETOUCH_TOOLS:
+            self.opts.set(strength=v)
+        else:
+            self.opts.set(opacity=v)
         self._build_options()
 
     def _build_options(self):
@@ -835,6 +847,31 @@ class MainWindow(QMainWindow):
             spin("Size", 1, 2000, o.size, " px", lambda v: o.set(size=v), slider=True)
             if tool != "pencil":
                 spin("Hardness", 0, 100, o.hardness * 100, "%", lambda v: o.set(hardness=v / 100))
+            if tool in RETOUCH_TOOLS:
+                spin("Strength", 1, 100, o.strength * 100, "%", lambda v: o.set(strength=v / 100))
+                if tool in ("dodge", "burn"):
+                    bar.addWidget(QLabel("Range"))
+                    c = QComboBox()
+                    for key, label in (("shadows", "Shadows"), ("midtones", "Midtones"), ("highlights", "Highlights")):
+                        c.addItem(label, key)
+                    c.setCurrentIndex(max(0, c.findData(o.tone)))
+                    c.setToolTip("Which tones are affected most")
+                    c.currentIndexChanged.connect(lambda i, c=c: o.set(tone=c.currentData()))
+                    bar.addWidget(c)
+                elif tool == "sponge":
+                    bar.addWidget(QLabel("Mode"))
+                    c = QComboBox()
+                    for key, label in (("desaturate", "Desaturate"), ("saturate", "Saturate")):
+                        c.addItem(label, key)
+                    c.setCurrentIndex(max(0, c.findData(o.sponge)))
+                    c.currentIndexChanged.connect(lambda i, c=c: o.set(sponge=c.currentData()))
+                    bar.addWidget(c)
+                bar.addSeparator()
+                hint({"smudge": "Drag to push colours along.  [ ] change size, 1–0 strength.",
+                      "dodge": "Alt paints Burn instead.  [ ] change size, 1–0 strength.",
+                      "burn": "Alt paints Dodge instead.  [ ] change size, 1–0 strength."}.get(
+                    tool, "Paint over an area, again to build it up.  [ ] change size, 1–0 strength."))
+                return
             spin("Opacity", 1, 100, o.opacity * 100, "%", lambda v: o.set(opacity=v / 100))
             bar.addSeparator()
             hint({"clone": "Alt+click to set the source.  [ ] change size.",
@@ -928,7 +965,7 @@ class MainWindow(QMainWindow):
                          ("gradient", str), ("gradient_transparent", bool), ("antialias", bool),
                          ("show_controls", bool), ("keep_aspect", bool), ("text_family", str),
                          ("text_size", int), ("text_bold", bool), ("text_italic", bool), ("text_align", str),
-                         ("text_aa", bool)):
+                         ("text_aa", bool), ("strength", float), ("tone", str), ("sponge", str)):
             v = s.value("tools/" + key)
             if v is not None:
                 try:
@@ -944,7 +981,8 @@ class MainWindow(QMainWindow):
         o = self.opts
         for key in ("size", "hardness", "opacity", "tolerance", "contiguous", "sample_merged", "line_width",
                     "shape_mode", "gradient", "gradient_transparent", "antialias", "show_controls",
-                    "keep_aspect", "text_family", "text_size", "text_bold", "text_italic", "text_align", "text_aa"):
+                    "keep_aspect", "text_family", "text_size", "text_bold", "text_italic", "text_align", "text_aa",
+                    "strength", "tone", "sponge"):
             self.settings.setValue("tools/" + key, getattr(o, key))
         self.settings.setValue("tools/primary", o.primary.name())
         self.settings.setValue("tools/secondary", o.secondary.name())
@@ -1857,7 +1895,7 @@ class MainWindow(QMainWindow):
     def show_shortcuts(self):
         rows = [
             ("Tools", "V move · M marquee · L lasso · W magic wand · C crop · I eyedropper · B brush/pencil · "
-                      "S clone · E eraser · G bucket/gradient · T text · U shapes · H hand · Z zoom "
+                      "S clone · E eraser · R blur/sharpen/smudge · O dodge/burn/sponge · G bucket/gradient · T text · U shapes · H hand · Z zoom "
                       "(Shift+letter cycles a group)"),
             ("Brush", "[ / ] size · Shift+[ / ] hardness · 1–0 opacity · Alt+click picks a colour · "
                       "Shift+click draws a straight line"),

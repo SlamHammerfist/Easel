@@ -8,6 +8,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QAbstractScrollArea
 
+from .retouch import LABELS as RETOUCH_LABELS, RETOUCH_TOOLS, RetouchStroke
 from . import imageops as ops
 from . import text as textlib
 from . import theme
@@ -15,7 +16,7 @@ from .textedit import TextEditor
 from .document import mask_to_path, new_image, new_mask, rect_path
 from .imageops import LAYER_FORMAT
 
-PAINT_TOOLS = ("brush", "pencil", "eraser", "clone")
+PAINT_TOOLS = ("brush", "pencil", "eraser", "clone") + RETOUCH_TOOLS
 SIZE_TOOLS = PAINT_TOOLS
 SHAPE_TOOLS = ("rect", "ellipse", "line", "arrow")
 SELECT_TOOLS = ("rect_select", "ellipse_select", "lasso", "wand")
@@ -53,6 +54,9 @@ class ToolOptions(QObject):
         self.text_italic = False
         self.text_align = "left"
         self.text_aa = True
+        self.strength = 0.5             # retouch brushes (blur, sharpen, smudge, dodge, burn, sponge)
+        self.tone = "midtones"          # dodge / burn: shadows | midtones | highlights
+        self.sponge = "desaturate"      # sponge: desaturate | saturate
 
     def set(self, **kw):
         for k, v in kw.items():
@@ -721,7 +725,7 @@ class CanvasView(QAbstractScrollArea):
             if tool == "clone" and self.clone_src is None:
                 self.tool_hint.emit("Alt+click to choose where to clone from first.")
                 return
-            self._begin_stroke(pt, bool(mods & Qt.ShiftModifier))
+            self._begin_stroke(pt, bool(mods & Qt.ShiftModifier), alt)
         elif tool in ("rect_select", "ellipse_select", "lasso"):
             path = QPainterPath(pt) if tool == "lasso" else None
             self.drag = {"kind": "select", "start": pt, "end": pt, "path": path,
@@ -909,8 +913,10 @@ class CanvasView(QAbstractScrollArea):
             self.opts.set_color(c, secondary)
 
     # ------------------------------------------------------------ brush strokes
-    def _begin_stroke(self, pt, line_from_last):
+    def _begin_stroke(self, pt, line_from_last, alt=False):
         tool = self.tool
+        if tool in RETOUCH_TOOLS:
+            return self._begin_retouch(pt, line_from_last, alt)
         label = {"brush": "Brush", "pencil": "Pencil", "eraser": "Eraser", "clone": "Clone Stamp"}[tool]
         base = QImage(self.doc.target)
         stroke = new_image(self.doc.width, self.doc.height)
@@ -928,12 +934,30 @@ class CanvasView(QAbstractScrollArea):
             self._dab(pt)
             self._apply_stroke(self._dab_rect(pt))
 
+    def _begin_retouch(self, pt, line_from_last, alt=False):
+        o, d = self.opts, self.doc
+        base = QImage(d.target)
+        rs = RetouchStroke(self.tool, base, o.size, o.hardness, o.strength, d.selection_mask(), d.target_locked,
+                           o.tone, o.sponge)
+        self.drag = {"kind": "stroke", "label": RETOUCH_LABELS[self.tool], "base": base, "img": base.copy(),
+                     "last": pt, "residue": 0.0, "retouch": rs, "invert": alt}
+        last = getattr(self, "_last_stroke_end", None)
+        if line_from_last and last is not None:
+            self.drag["last"] = last
+            self._stroke_to(pt, first=True)
+        else:
+            self._dab(pt)
+            self._apply_stroke(self._dab_rect(pt))
+
     def _dab_rect(self, pt):
         r = self.opts.size / 2 + 2
         return QRectF(pt.x() - r, pt.y() - r, 2 * r, 2 * r).toAlignedRect()
 
     def _dab(self, pt):
         d = self.drag
+        if "retouch" in d:
+            d["retouch"].dab(pt.x(), pt.y(), d["invert"])
+            return
         o = self.opts
         tool = self.tool
         p = QPainter(d["stroke"])
@@ -972,6 +996,8 @@ class CanvasView(QAbstractScrollArea):
         last = d["last"]
         dist = QLineF(last, pt).length()
         spacing = max(0.5, self.opts.size * (0.08 if self.tool != "pencil" else 0.25))
+        if "retouch" in d:
+            spacing = d["retouch"].spacing()
         if self.tool == "pencil":
             spacing = min(spacing, 1.0)
         dirty = self._dab_rect(last).united(self._dab_rect(pt))
@@ -998,6 +1024,19 @@ class CanvasView(QAbstractScrollArea):
             return
         self._last_stroke_end = d["last"]
         img = d["img"]
+        if "retouch" in d:
+            rs = d["retouch"]
+            r = rs.image_rect(rect.left(), rect.top(), rect.right() + 1, rect.bottom() + 1)
+            if r is None:
+                return
+            p = QPainter(img)
+            p.setCompositionMode(QPainter.CompositionMode_Source)
+            p.drawImage(r[0], r[1], ops.to_qimage(rs.straight(*r)))
+            p.end()
+            d.setdefault("bounds", rect)
+            d["bounds"] = d["bounds"].united(rect)
+            self._set_preview(img, rect)
+            return
         p = QPainter(img)
         p.setCompositionMode(QPainter.CompositionMode_Source)
         p.drawImage(rect.topLeft(), d["base"], rect)
