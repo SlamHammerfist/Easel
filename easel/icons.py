@@ -76,6 +76,21 @@ def _draw_tool(name, p, c):
         path.cubicTo(11, 16, 8, 15, 8, 17)
         path.cubicTo(8, 19, 10, 20, 9, 22)
         p.drawPath(path)
+    elif name == "poly_lasso":
+        p.drawPolygon([QPointF(4, 17), QPointF(7, 4), QPointF(20, 7), QPointF(15, 13), QPointF(19, 19)])
+        p.setBrush(QColor(c))
+        for x, y in ((4, 17), (7, 4), (20, 7), (15, 13), (19, 19)):
+            p.drawEllipse(QPointF(x, y), 1.4, 1.4)
+    elif name == "quick_select":
+        # a brush tip inside a dashed selection blob
+        pen = QPen(QColor(c), 1.6, Qt.CustomDashLine, Qt.FlatCap)
+        pen.setDashPattern([2.0, 1.6])
+        p.setPen(pen)
+        p.drawEllipse(QRectF(2.5, 4, 15, 12))
+        _pen(p, c, 1.8)
+        p.drawLine(QPointF(21, 21), QPointF(14, 14))
+        p.setBrush(QColor(c))
+        p.drawEllipse(QPointF(12.5, 12.5), 2.6, 2.6)
     elif name == "wand":
         p.drawLine(QPointF(4, 20), QPointF(14, 10))
         _pen(p, c, 1.4)
@@ -266,7 +281,7 @@ def _draw_tool(name, p, c):
     return True
 
 
-TOOL_ICONS = {"move", "rect_select", "ellipse_select", "lasso", "wand", "crop", "eyedropper", "brush",
+TOOL_ICONS = {"move", "rect_select", "ellipse_select", "lasso", "poly_lasso", "quick_select", "wand", "crop", "eyedropper", "brush",
               "pencil", "eraser", "fill", "gradient", "clone", "smudge", "blur", "sharpen", "dodge",
               "burn", "sponge", "bg_eraser", "magic_eraser", "heal", "text", "rect",
               "ellipse", "line", "arrow", "zoom", "hand", "mask"}

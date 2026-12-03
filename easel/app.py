@@ -35,7 +35,10 @@ TOOLS = {
     "rect_select": ("Rectangular Marquee", "Select a rectangle (M). Shift adds, Alt subtracts"),
     "ellipse_select": ("Elliptical Marquee", "Select an ellipse (M). Shift adds, Alt subtracts"),
     "lasso": ("Lasso", "Select freehand (L). Shift adds, Alt subtracts"),
+    "poly_lasso": ("Polygonal Lasso", "Select with straight edges: click corners, double-click or Enter to close (L)"),
     "wand": ("Magic Wand", "Select similar colours (W). Shift adds, Alt subtracts"),
+    "quick_select": ("Quick Selection", "Paint over an area to select it; the selection grows to its edges (W). "
+                                        "Alt subtracts"),
     "crop": ("Crop", "Crop the image (C): drag a box, then press Enter"),
     "eyedropper": ("Eyedropper", "Pick a colour (I). Alt+click picks the background colour"),
     "brush": ("Brush", "Paint with a soft or hard brush (B). Shift+click draws a straight line"),
@@ -61,11 +64,11 @@ TOOLS = {
     "hand": ("Hand", "Scroll by dragging (H, or hold Space)"),
     "zoom": ("Zoom", "Click to zoom in, Alt+click to zoom out (Z)"),
 }
-TOOL_GROUPS = [["move"], None, ["rect_select", "ellipse_select"], ["lasso"], ["wand"], ["crop"], None,
+TOOL_GROUPS = [["move"], None, ["rect_select", "ellipse_select"], ["lasso", "poly_lasso"], ["wand", "quick_select"], ["crop"], None,
                ["brush", "pencil"], ["heal"], ["clone"], ["eraser", "bg_eraser", "magic_eraser"], ["fill", "gradient"],
                ["blur", "sharpen", "smudge"], ["dodge", "burn", "sponge"], None,
                ["text"], ["rect", "ellipse", "line", "arrow"], ["eyedropper"], None, ["hand"], ["zoom"]]
-TOOL_KEYS = {"V": ["move"], "M": ["rect_select", "ellipse_select"], "L": ["lasso"], "W": ["wand"], "C": ["crop"],
+TOOL_KEYS = {"V": ["move"], "M": ["rect_select", "ellipse_select"], "L": ["lasso", "poly_lasso"], "W": ["wand", "quick_select"], "C": ["crop"],
              "I": ["eyedropper"], "B": ["brush", "pencil"], "S": ["clone"], "E": ["eraser", "bg_eraser", "magic_eraser"],
              "J": ["heal"],
              "R": ["blur", "sharpen", "smudge"], "O": ["dodge", "burn", "sponge"],
@@ -332,6 +335,7 @@ class MainWindow(QMainWindow):
         # select
         self.act_sel_all = A("&All", lambda: self.doc and self.doc.select_all(), "Ctrl+A")
         self.act_deselect = A("&Deselect", lambda: self.doc and self.doc.deselect(), "Ctrl+D")
+        self.act_color_range = A("&Color Range…", self.color_range)
         self.act_sel_inv = A("&Inverse", lambda: self.doc and self.doc.invert_selection(), "Ctrl+Shift+I")
         self.act_sel_opaque = A("Select Layer &Pixels", self.select_opaque)
         self.act_sel_grow = A("&Grow…", lambda: self.modify_selection(True))
@@ -460,6 +464,7 @@ class MainWindow(QMainWindow):
         s.addActions([self.act_sel_all, self.act_deselect, self.act_sel_inv])
         s.addSeparator()
         s.addAction(self.act_sel_opaque)
+        s.addAction(self.act_color_range)
         mod = s.addMenu("&Modify")
         mod.addActions([self.act_sel_grow, self.act_sel_shrink, self.act_sel_feather])
         fl = m.addMenu("Fi&lter")
@@ -904,10 +909,18 @@ class MainWindow(QMainWindow):
             hint({"clone": "Alt+click to set the source.  [ ] change size.",
                   "eraser": "Erases to transparency.  [ ] change size."}.get(
                 tool, "[ ] change size, Shift+[ ] hardness, Alt+click picks a colour, Shift+click draws a line."))
-        elif tool in ("rect_select", "ellipse_select", "lasso"):
+        elif tool in ("rect_select", "ellipse_select", "lasso", "poly_lasso"):
             sel_modes()
             bar.addSeparator()
-            hint("Ctrl+D deselects, Ctrl+Shift+I inverts.")
+            hint("Click corners; click the first one, double-click or press Enter to close. Backspace removes "
+                 "a corner, Shift snaps to 45°." if tool == "poly_lasso" else "Ctrl+D deselects, Ctrl+Shift+I inverts.")
+        elif tool == "quick_select":
+            sel_modes()
+            bar.addSeparator()
+            spin("Size", 1, 2000, o.size, " px", lambda v: o.set(size=v), slider=True)
+            check("Sample all layers", o.sample_merged, lambda v: o.set(sample_merged=v))
+            bar.addSeparator()
+            hint("Paint to add to the selection, Alt to subtract.  [ ] change size.")
         elif tool == "wand":
             sel_modes()
             bar.addSeparator()
@@ -1610,6 +1623,28 @@ class MainWindow(QMainWindow):
         return ops.to_array(d.target), d.selection_mask()
 
     @_need_doc
+    @_need_doc
+    def color_range(self):
+        """Select > Color Range: select pixels by colour, hue range or brightness."""
+        d = self.doc
+        arr = ops.to_array(d.composite())
+        dd = dlg.ColorRangeDialog(self, arr, self.opts.primary)
+        if dd.exec() != dlg.QDialog.Accepted:
+            return
+        mask, mode = dd.result()
+        if not mask.any():
+            if mode == "new":
+                d.deselect()
+            elif mode == "intersect":
+                d.deselect()
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            path = mask_to_path(mask)
+        finally:
+            QApplication.restoreOverrideCursor()
+        d.combine_selection(path, mode, "Color Range")
+
     def adjust(self, key):
         title, fn, params, checks = ADJUSTMENTS[key]
         tgt = self._filter_target()
@@ -1935,7 +1970,7 @@ class MainWindow(QMainWindow):
                       "Shift+click draws a straight line"),
             ("Colours", "X swap · D default black/white · Alt+Backspace fill with foreground · "
                         "Ctrl+Backspace fill with background"),
-            ("Selection", "Ctrl+A all · Ctrl+D deselect · Ctrl+Shift+I inverse · Shift adds · Alt subtracts · "
+            ("Selection", "Ctrl+A all · Ctrl+D deselect · Select › Color Range · Ctrl+Shift+I inverse · Shift adds · Alt subtracts · "
                           "Delete clears the selection"),
             ("Layers", "Ctrl+Shift+N new · Ctrl+J duplicate · Ctrl+Shift+J layer via cut · Ctrl+E merge down · "
                        "Ctrl+Shift+E merge visible · Delete deletes the layer (with no selection) · Ctrl+[ / ] move · Ctrl+T free transform · F2 rename · "

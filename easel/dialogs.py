@@ -1,7 +1,8 @@
-"""Dialogs: new image, image / canvas size, adjustments with live preview, curves, transform."""
+"""Dialogs: new image, image / canvas size, adjustments with live preview, curves, transform,
+colour range."""
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QGridLayout,
     QHBoxLayout, QLabel, QPushButton, QSlider, QSpinBox, QToolButton, QVBoxLayout, QWidget,
@@ -685,3 +686,110 @@ def _curve_histograms(arr, mask=None):
     for key, c in (("red", r), ("green", g), ("blue", b)):
         out[key] = np.bincount(c, minlength=256)[:256].astype(np.float64)
     return out
+
+
+class _MaskPreview(QLabel):
+    """The colour-range result as a black-and-white thumbnail; clicking it picks a colour."""
+    picked = Signal(int, int)          # image coordinates
+
+    def __init__(self, w, h, box=300):
+        super().__init__()
+        self.scale = min(box / w, box / h, 1.0)
+        self.setFixedSize(max(1, int(w * self.scale)), max(1, int(h * self.scale)))
+        self.setCursor(Qt.CrossCursor)
+        self.setToolTip("Click to pick the colour to select")
+        self.img_size = (w, h)
+
+    def mousePressEvent(self, e):
+        x = int(e.position().x() / self.scale)
+        y = int(e.position().y() / self.scale)
+        w, h = self.img_size
+        self.picked.emit(max(0, min(w - 1, x)), max(0, min(h - 1, y)))
+
+
+class ColorRangeDialog(QDialog):
+    """Select > Color Range: pick a colour (or a range like Reds or Shadows) and a fuzziness, see which
+    pixels it selects, then make the selection. `result()` gives the (h, w) bool mask and the mode."""
+
+    def __init__(self, parent, arr, color):
+        from .selecttools import COLOR_RANGES
+        super().__init__(parent)
+        self.setWindowTitle("Color Range")
+        self.arr = arr
+        h, w = arr.shape[:2]
+        # the preview works on a smaller copy, so dragging the slider stays quick
+        step = max(1, int(np.ceil(max(w, h) / 300)))
+        self.small = arr[::step, ::step]
+        self.color = QColor(color)
+        lay = QVBoxLayout(self)
+        form = QFormLayout()
+        self.kind = QComboBox()
+        for key, label in COLOR_RANGES:
+            self.kind.addItem(label, key)
+        form.addRow("Select:", self.kind)
+        row = QHBoxLayout()
+        self.swatch = QToolButton()
+        self.swatch.setFixedSize(36, 22)
+        self.swatch.setToolTip("The sampled colour: click the preview below to pick another")
+        row.addWidget(self.swatch)
+        row.addStretch(1)
+        form.addRow("Colour:", row)
+        self.fuzz = QSlider(Qt.Horizontal)
+        self.fuzz.setRange(0, 200)
+        self.fuzz.setValue(40)
+        self.fuzz_val = QLabel("40")
+        self.fuzz_val.setMinimumWidth(30)
+        fr = QHBoxLayout()
+        fr.addWidget(self.fuzz, 1)
+        fr.addWidget(self.fuzz_val)
+        form.addRow("Fuzziness:", fr)
+        self.mode = QComboBox()
+        for key, label in (("new", "New selection"), ("add", "Add to selection"),
+                           ("subtract", "Subtract from selection"), ("intersect", "Intersect with selection")):
+            self.mode.addItem(label, key)
+        form.addRow("Result:", self.mode)
+        self.invert = QCheckBox("Invert")
+        form.addRow("", self.invert)
+        lay.addLayout(form)
+        self.preview = _MaskPreview(self.small.shape[1], self.small.shape[0])
+        self.preview.picked.connect(lambda x, y: self._pick(x * step, y * step))
+        lay.addWidget(self.preview, 0, Qt.AlignHCenter)
+        self.count = QLabel()
+        self.count.setObjectName("mutedLabel")
+        lay.addWidget(self.count, 0, Qt.AlignHCenter)
+        lay.addWidget(_buttons(self, "Select"))
+        self.kind.currentIndexChanged.connect(self._update)
+        self.fuzz.valueChanged.connect(self._update)
+        self.invert.toggled.connect(self._update)
+        self._update()
+
+    def _pick(self, x, y):
+        r, g, b, a = (int(v) for v in self.arr[y, x])
+        self.color = QColor(r, g, b)
+        self.kind.setCurrentIndex(0)
+        self._update()
+
+    def _weights(self, arr):
+        from .selecttools import color_range
+        c = self.color
+        w = color_range(arr, self.kind.currentData(), (c.red(), c.green(), c.blue()), self.fuzz.value())
+        return 1.0 - w if self.invert.isChecked() else w
+
+    def _update(self, *a):
+        sampled = self.kind.currentData() == "sampled"
+        self.swatch.setEnabled(sampled)
+        self.swatch.setStyleSheet(f"QToolButton {{ background: {self.color.name() if sampled else 'transparent'}; "
+                                  "border: 1px solid #888; border-radius: 4px; }")
+        self.fuzz_val.setText(str(self.fuzz.value()))
+        w = self._weights(self.small)
+        # white = selected; near misses show as dim grey so you can see what more fuzziness would add
+        g = np.ascontiguousarray(np.where(w >= 0.5, 255, np.clip(w * 150, 0, 75)).astype(np.uint8))
+        img = QImage(g.data, g.shape[1], g.shape[0], g.shape[1], QImage.Format_Grayscale8).copy()
+        self.preview.setPixmap(QPixmap.fromImage(img).scaled(self.preview.size(), Qt.IgnoreAspectRatio,
+                                                            Qt.SmoothTransformation))
+        pct = 100.0 * float((w >= 0.5).mean()) if w.size else 0.0
+        self.count.setText(f"White is selected: about {pct:.0f}% of the image")
+
+    def result(self):
+        """((h, w) bool mask, mode)"""
+        return self._weights(self.arr) >= 0.5, self.mode.currentData()

@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QAbstractScrollArea
 
 from .retouch import LABELS as RETOUCH_LABELS, RETOUCH_TOOLS, STRENGTH_TOOLS, RetouchStroke
 from .heal import spot_heal
+from .selecttools import QuickSelect
 from . import imageops as ops
 from . import text as textlib
 from . import theme
@@ -20,7 +21,7 @@ from .document import mask_to_path, new_image, new_mask, rect_path
 from .imageops import LAYER_FORMAT
 
 PAINT_TOOLS = ("brush", "pencil", "eraser", "clone", "heal") + RETOUCH_TOOLS
-SIZE_TOOLS = PAINT_TOOLS
+SIZE_TOOLS = PAINT_TOOLS + ("quick_select",)
 SHAPE_TOOLS = ("rect", "ellipse", "line", "arrow")
 SELECT_TOOLS = ("rect_select", "ellipse_select", "lasso", "wand")
 ZOOM_STEPS = [0.02, 0.03, 0.05, 0.0833, 0.125, 0.1667, 0.25, 0.333, 0.5, 0.667, 1, 1.5, 2, 3, 4, 5, 6, 8, 12,
@@ -147,6 +148,7 @@ class CanvasView(QAbstractScrollArea):
         self.drag = None              # state of the tool interaction in progress
         self.mouse_doc = None
         self.crop_rect = None
+        self.poly = None              # polygonal lasso in progress: {"points": [...], "mode": ...}
         self.clone_src = None
         self.clone_offset = None
         self.ants = 0
@@ -397,6 +399,14 @@ class CanvasView(QAbstractScrollArea):
         # selection being drawn
         if d.get("kind") == "select" and d.get("path") is not None:
             self._ants(p, tr.map(d["path"]))
+        if self.poly is not None:
+            self._paint_poly(p, tr)
+        if d.get("kind") == "quick" and d.get("overlay") is not None:
+            p.save()
+            p.setTransform(tr, True)
+            p.setOpacity(0.45)
+            p.drawImage(0, 0, d["overlay"])
+            p.restore()
         # crop
         if self.crop_rect is not None:
             r = tr.mapRect(QRectF(self.crop_rect))
@@ -540,6 +550,8 @@ class CanvasView(QAbstractScrollArea):
             self._cancel_drag()
         if tool != "crop" and self.crop_rect is not None:
             self.cancel_crop()
+        if self.poly is not None:
+            self.cancel_poly()
         self.tool = tool
         self._update_cursor()
         self.viewport().update()
@@ -574,6 +586,10 @@ class CanvasView(QAbstractScrollArea):
     # ------------------------------------------------------------ input
     def event(self, e):
         if e.type() == QEvent.ShortcutOverride and self.text_edit is not None and self._text_wants(e):
+            e.accept()
+            return True
+        if e.type() == QEvent.ShortcutOverride and self.poly is not None and \
+                e.key() in (Qt.Key_Backspace, Qt.Key_Delete, Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape):
             e.accept()
             return True
         return super().event(e)
@@ -611,6 +627,19 @@ class CanvasView(QAbstractScrollArea):
         if self.crop_rect is not None and k in (Qt.Key_Return, Qt.Key_Enter):
             self.apply_crop()
             return
+        if self.poly is not None:
+            if k in (Qt.Key_Return, Qt.Key_Enter):
+                self.finish_poly()
+                return
+            if k == Qt.Key_Escape:
+                self.cancel_poly()
+                return
+            if k in (Qt.Key_Backspace, Qt.Key_Delete):
+                self.poly["points"].pop()
+                if not self.poly["points"]:
+                    self.cancel_poly()
+                self.viewport().update()
+                return
         if self.xform is not None:
             if k in (Qt.Key_Return, Qt.Key_Enter):
                 self.apply_transform()
@@ -673,6 +702,8 @@ class CanvasView(QAbstractScrollArea):
                 return True
             if self.tool == "crop" and self.crop_rect is not None:
                 self.apply_crop()
+            elif self.tool == "poly_lasso" and self.poly is not None:
+                self.finish_poly()
             else:
                 self._press(e)
             return True
@@ -737,6 +768,10 @@ class CanvasView(QAbstractScrollArea):
             path = QPainterPath(pt) if tool == "lasso" else None
             self.drag = {"kind": "select", "start": pt, "end": pt, "path": path,
                          "mode": self._sel_mode(mods), "points": [pt]}
+        elif tool == "poly_lasso":
+            self._poly_click(pt, pos, mods)
+        elif tool == "quick_select":
+            self._begin_quick(pt, mods)
         elif tool == "wand":
             self._wand(pt, self._sel_mode(mods))
         elif tool == "fill":
@@ -777,7 +812,7 @@ class CanvasView(QAbstractScrollArea):
                 self.viewport().setCursor(self._xform_cursor(pos))
             elif self.tool == "move" and self.opts.show_controls:
                 self._update_cursor()
-            elif self.tool in SIZE_TOOLS or self.tool == "clone":
+            elif self.tool in SIZE_TOOLS or self.tool == "clone" or self.poly is not None:
                 self.viewport().update()
             return
         if d["kind"] == "xform":
@@ -799,6 +834,8 @@ class CanvasView(QAbstractScrollArea):
             self._pick(pt, d["secondary"])
         elif kind == "stroke":
             self._stroke_to(pt)
+        elif kind == "quick":
+            self._quick_to(pt)
         elif kind == "select":
             d["end"] = pt
             if self.tool == "lasso":
@@ -853,6 +890,8 @@ class CanvasView(QAbstractScrollArea):
                 self._commit(d["label"], d["img"])
         elif kind == "select":
             self._finish_select(d)
+        elif kind == "quick":
+            self._finish_quick(d)
         elif kind == "gradient":
             if QLineF(d["start"], d["end"]).length() >= 1:
                 self._commit("Gradient", self.override[self.doc.active] if self.override else None)
@@ -1273,6 +1312,115 @@ class CanvasView(QAbstractScrollArea):
             return
         self.doc.combine_selection(path, mode, {"rect_select": "Rectangular Marquee", "ellipse_select": "Elliptical Marquee",
                                                 "lasso": "Lasso"}[tool])
+        self.viewport().update()
+
+    # ------------------------------------------------------------ polygonal lasso
+    def _poly_click(self, pt, pos, mods):
+        pt = QPointF(max(0.0, min(float(self.doc.width), pt.x())), max(0.0, min(float(self.doc.height), pt.y())))
+        if self.poly is None:
+            self.poly = {"points": [pt], "mode": self._sel_mode(mods)}
+            self.tool_hint.emit("Click to add corners. Click the first point, double-click or press Enter to "
+                                "close; Backspace removes the last corner, Esc cancels.")
+            self.viewport().update()
+            return
+        pts = self.poly["points"]
+        if len(pts) >= 3 and QLineF(self.view_transform().map(pts[0]), pos).length() <= 8:
+            self.finish_poly()
+            return
+        if mods & Qt.ShiftModifier:
+            pt = _snap45(pts[-1], pt)
+        if QLineF(pts[-1], pt).length() >= 0.5:
+            pts.append(pt)
+        self.viewport().update()
+
+    def finish_poly(self):
+        poly, self.poly = self.poly, None
+        if poly is None:
+            return
+        pts = poly["points"]
+        if len(pts) >= 3:
+            path = QPainterPath()
+            path.addPolygon(QPolygonF(pts))
+            path.closeSubpath()
+            r = path.boundingRect()
+            if r.width() >= 1 and r.height() >= 1:
+                self.doc.combine_selection(path, poly["mode"], "Polygonal Lasso")
+        elif poly["mode"] == "new":
+            self.doc.deselect()
+        self.viewport().update()
+
+    def cancel_poly(self):
+        self.poly = None
+        self.viewport().update()
+
+    def _paint_poly(self, p, tr):
+        pts = [tr.map(q) for q in self.poly["points"]]
+        path = QPainterPath(pts[0])
+        for q in pts[1:]:
+            path.lineTo(q)
+        if self.mouse_doc is not None:
+            m = self.mouse_doc
+            if QGuiApplication.keyboardModifiers() & Qt.ShiftModifier:
+                m = _snap45(self.poly["points"][-1], m)
+            path.lineTo(tr.map(m))
+        self._ants(p, path)
+        if len(pts) >= 3:
+            # the first point: click it to close
+            p.setPen(QPen(QColor(0, 0, 0, 200), 1))
+            p.setBrush(QColor("white"))
+            p.drawEllipse(pts[0], 4, 4)
+
+    # ------------------------------------------------------------ quick selection
+    def _begin_quick(self, pt, mods):
+        mode = self._sel_mode(mods)
+        if mode == "new" and self.doc.selection is not None:
+            mode = "add"            # after the first stroke, painting adds (Alt subtracts)
+        src = self.doc.composite() if self.opts.sample_merged else self.doc.target
+        qs = QuickSelect(ops.to_array(src), self.opts.size)
+        overlay = QImage(self.doc.width, self.doc.height, QImage.Format_ARGB32_Premultiplied)
+        overlay.fill(Qt.transparent)
+        self.drag = {"kind": "quick", "qs": qs, "mode": mode, "last": pt, "residue": 0.0, "overlay": overlay}
+        self._quick_dab(pt)
+
+    def _quick_dab(self, pt):
+        d = self.drag
+        r = d["qs"].dab(pt.x(), pt.y())
+        if r is None:
+            return
+        x0, y0, x1, y1 = r
+        m = d["qs"].mask[y0:y1, x0:x1]
+        a = np.zeros(m.shape + (4,), np.uint8)
+        col = (220, 60, 60) if d["mode"] == "subtract" else (40, 120, 255)
+        a[m] = col + (255,)
+        p = QPainter(d["overlay"])
+        p.setCompositionMode(QPainter.CompositionMode_Source)
+        p.drawImage(x0, y0, ops.to_qimage(a))
+        p.end()
+        self.viewport().update()
+
+    def _quick_to(self, pt):
+        d = self.drag
+        last = d["last"]
+        dist = QLineF(last, pt).length()
+        if dist == 0:
+            return
+        spacing = max(1.0, self.opts.size * 0.25)
+        t = spacing - d["residue"]
+        while t <= dist:
+            self._quick_dab(last + (pt - last) * (t / dist))
+            t += spacing
+        d["residue"] = dist - (t - spacing)
+        d["last"] = pt
+
+    def _finish_quick(self, d):
+        mask = d["qs"].result()
+        if mask.any():
+            self.viewport().setCursor(Qt.WaitCursor)
+            try:
+                path = mask_to_path(mask)
+            finally:
+                self._update_cursor()
+            self.doc.combine_selection(path, d["mode"], "Quick Selection")
         self.viewport().update()
 
     def _wand(self, pt, mode):

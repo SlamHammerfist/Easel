@@ -76,6 +76,13 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
 - **Background Eraser** and **Magic Eraser** (E, with the Eraser): the Background Eraser erases the colour under
   the brush centre while keeping edges of other colours (tolerance, sampling Continuous / Once, Contiguous /
   Discontiguous, Protect foreground colour); the Magic Eraser erases an area of similar colour with one click
+- **Polygonal Lasso** (L, with the Lasso): click corners for straight-edged selections; click the first corner,
+  double-click or press Enter to close, Backspace removes the last corner, Shift snaps to 45°
+- **Quick Selection** (W, with the Magic Wand): paint over an area and the selection grows out to its edges;
+  further strokes add, Alt subtracts
+- **Select → Color Range…**: select by a colour picked from a preview (with fuzziness), a hue range (Reds,
+  Greens, Blues…) or by brightness (Highlights, Midtones, Shadows), as a new selection or added, subtracted or
+  intersected
 - Selections combine: Shift adds, Alt subtracts, Shift+Alt intersects; grow, shrink, feather, inverse,
   select layer pixels. Painting, fills and filters stay inside the selection.
 
@@ -134,6 +141,7 @@ existing installs take the full installer instead.
 .\.venv\Scripts\python tests\delete_test.py        # the Delete key
 .\.venv\Scripts\python tests\retouch_test.py       # blur, sharpen, smudge, dodge, burn, sponge
 .\.venv\Scripts\python tests\heal_test.py          # spot healing, background and magic erasers
+.\.venv\Scripts\python tests\select_test.py        # polygonal lasso, quick selection, colour range
 .\.venv\Scripts\python tests\updater_test.py       # update checks and downloads, against a local fake GitHub
 .\.venv\Scripts\python tests\update_apply_test.py  # the real update helper on a copy of dist\EaselApp
 ```
