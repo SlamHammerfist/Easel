@@ -42,6 +42,8 @@ def snapshot(doc):
     snap.layers = [l.copy() for l in doc.layers]
     snap.active = min(doc.active, len(snap.layers) - 1)
     snap.guides = list(doc.guides)
+    from .paths import copy_paths
+    snap.paths = copy_paths(doc.paths)
     return snap
 
 

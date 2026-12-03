@@ -118,6 +118,23 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
 - Selections combine: Shift adds, Alt subtracts, Shift+Alt intersects; grow, shrink, feather, inverse,
   select layer pixels. Painting, fills and filters stay inside the selection.
 
+**Pen & paths**
+- **Pen** (P): click to place corner points, drag to pull out handles for smooth curves, click the first point
+  to close the shape; Enter, Esc or a double-click finishes an open one, Backspace removes the last point.
+  Click an open end to carry on drawing from it. With *Auto Add/Delete*, clicking a curve adds a point on it
+  and clicking a point deletes it. Alt+click a point switches it between corner and curve; hold Ctrl to move
+  points without leaving the Pen. Shift keeps lines and handles at 45° steps; points snap like other tools
+- **Path Selection** and **Direct Selection** (A): select and move whole shapes (Alt+drag copies one), or
+  individual points and their handles. Drag a box to select points, Shift adds, arrow keys nudge, Delete
+  removes. Dragging one handle of a smooth point turns the other with it; Alt+drag bends one side only
+- **Paths panel**: every path in the image, with a thumbnail. Choose one to show and edit it, click below the
+  list (or press Esc) to put it away; double-click to rename; new, duplicate and delete
+- **Fill Path** (foreground colour), **Stroke Path…** (paint along it with the Brush, Pencil or Eraser),
+  **Load Path as Selection** (Ctrl+Enter) and **Make Path from Selection**, which fits smooth curves to the
+  selection's outline (pixel steps included) and keeps square corners sharp
+- Paths are saved in .ora files and recovery copies, can be undone step by step, and follow crops,
+  rotations, flips and resizes
+
 **Adjustments & filters** (with live preview, applied to the selection or the whole layer)
 - Brightness/Contrast, Levels, **Curves** (Ctrl+M: drag points on a graph over the histogram, for RGB or
   each colour channel, with presets), Exposure, Hue/Saturation (with Colorize), Color Balance, Vibrance,
@@ -193,6 +210,7 @@ existing installs take the full installer instead.
 .\.venv\Scripts\python tests\fill_test.py          # content-aware fill
 .\.venv\Scripts\python tests\recovery_test.py      # crash recovery (crashes a real Easel process)
 .\.venv\Scripts\python tests\guides_test.py        # rulers, guides and snapping
+.\.venv\Scripts\python tests\paths_test.py         # Pen tool, path selection tools, Paths panel
 .\.venv\Scripts\python tests\updater_test.py       # update checks and downloads, against a local fake GitHub
 .\.venv\Scripts\python tests\update_apply_test.py  # the real update helper on a copy of dist\EaselApp
 ```

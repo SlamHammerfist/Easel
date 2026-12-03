@@ -300,6 +300,47 @@ def _draw_tool(name, p, c):
         path.closeSubpath()
         p.drawPath(path)
         p.drawLine(QPointF(3.5, 10.5), QPointF(20.5, 10.5))
+    elif name == "pen":
+        # a fountain-pen nib, point down-left
+        nib = QPainterPath(QPointF(3.5, 20.5))
+        nib.lineTo(6, 12.5)
+        nib.lineTo(13.5, 8)
+        nib.lineTo(16, 10.5)
+        nib.lineTo(11.5, 18)
+        nib.closeSubpath()
+        p.drawPath(nib)
+        p.drawLine(QPointF(3.5, 20.5), QPointF(9, 15))
+        p.drawEllipse(QPointF(9.6, 14.4), 1.2, 1.2)
+        p.drawLine(QPointF(13.5, 8), QPointF(17, 4.5))
+        p.drawLine(QPointF(16, 10.5), QPointF(19.5, 7))
+        p.drawLine(QPointF(17, 4.5), QPointF(19.5, 7))
+    elif name in ("path_select", "direct_select"):
+        arrow = QPainterPath(QPointF(6, 3))
+        arrow.lineTo(6, 19)
+        arrow.lineTo(10, 15)
+        arrow.lineTo(13, 21.5)
+        arrow.lineTo(15.5, 20.5)
+        arrow.lineTo(12.5, 14)
+        arrow.lineTo(18, 14)
+        arrow.closeSubpath()
+        if name == "path_select":
+            p.setBrush(QColor(c))
+        p.drawPath(arrow)
+    elif name == "path_sel":
+        # load path as selection: a dashed curve with an anchor point
+        pen = QPen(QColor(c), 1.6, Qt.CustomDashLine, Qt.FlatCap)
+        pen.setDashPattern([2.0, 1.6])
+        p.setPen(pen)
+        p.drawEllipse(QRectF(3.5, 5, 17, 14))
+        _pen(p, c, 1.4)
+        p.setBrush(QColor(c))
+        p.drawRect(QRectF(10, 2.5, 4, 4))
+    elif name == "sel_path":
+        # make path from selection: a solid curve with anchor points
+        p.drawEllipse(QRectF(3.5, 5, 17, 14))
+        p.setBrush(QColor(c))
+        for x, y in ((12, 5), (12, 19), (3.5, 12), (20.5, 12)):
+            p.drawRect(QRectF(x - 1.8, y - 1.8, 3.6, 3.6))
     elif name == "zoom":
         p.drawEllipse(QRectF(3.5, 3.5, 12, 12))
         _pen(p, c, 2.4)
@@ -312,7 +353,8 @@ def _draw_tool(name, p, c):
 TOOL_ICONS = {"move", "rect_select", "ellipse_select", "lasso", "poly_lasso", "quick_select", "wand", "crop", "eyedropper", "brush",
               "pencil", "eraser", "fill", "gradient", "clone", "smudge", "blur", "sharpen", "dodge",
               "burn", "sponge", "bg_eraser", "magic_eraser", "heal", "text", "rect", "round_rect", "polygon", "star", "custom",
-              "ellipse", "line", "arrow", "zoom", "hand", "mask", "adjust", "group"}
+              "ellipse", "line", "arrow", "zoom", "hand", "mask", "adjust", "group", "pen", "path_select",
+              "direct_select", "path_sel", "sel_path"}
 
 
 def tool_pixmap(name, size, color):

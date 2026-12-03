@@ -169,6 +169,34 @@ class CanvasSizeDialog(QDialog):
         return self.w.value(), self.h.value(), (i % 3) / 2, (i // 3) / 2, self.fill.currentData()
 
 
+class StrokePathDialog(QDialog):
+    """Edit > Stroke Path: paint along the path with the Brush, Pencil or Eraser."""
+
+    TOOLS = (("brush", "Brush"), ("pencil", "Pencil"), ("eraser", "Eraser"))
+
+    def __init__(self, parent, tool="brush", size=20):
+        super().__init__(parent)
+        self.setWindowTitle("Stroke Path")
+        form = QFormLayout()
+        self.tool = QComboBox()
+        for k, label in self.TOOLS:
+            self.tool.addItem(label, k)
+        self.tool.setCurrentIndex(max(0, self.tool.findData(tool)))
+        form.addRow("Tool:", self.tool)
+        self.size = _spin(1, 2000, size, " px")
+        form.addRow("Size:", self.size)
+        note = QLabel("Uses the foreground colour and the brush hardness and opacity.")
+        note.setObjectName("mutedLabel")
+        note.setWordWrap(True)
+        form.addRow("", note)
+        lay = QVBoxLayout(self)
+        lay.addLayout(form)
+        lay.addWidget(_buttons(self))
+
+    def values(self):
+        return self.tool.currentData(), self.size.value()
+
+
 class NewGuideDialog(QDialog):
     """View > New Guide: a horizontal or vertical guide at an exact position."""
 

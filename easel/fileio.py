@@ -11,6 +11,7 @@ from PySide6.QtGui import QImage, QImageReader, QPainter
 from .document import BLEND_ORA, ORA_BLEND, PASS, Document, Layer, new_group, new_image, new_mask
 from . import adjustments as adjlib
 from . import fx as fxlib
+from . import paths as pathlib
 from . import text as textlib
 from .imageops import LAYER_FORMAT
 
@@ -76,6 +77,7 @@ ADJ_ATTR = f"{{{EASEL_NS}}}adjustment"  # an adjustment layer's kind and setting
 COLLAPSED_ATTR = f"{{{EASEL_NS}}}collapsed"  # a group folded away in the Layers panel
 CLIP_ATTR = f"{{{EASEL_NS}}}clip"     # clipping mask (other programs show the layer unclipped)
 GUIDES_ATTR = f"{{{EASEL_NS}}}guides"  # guide lines as JSON [["h", y], ["v", x], ...] on <image>
+PATHS_ATTR = f"{{{EASEL_NS}}}paths"    # vector paths (Pen tool) as JSON, see paths.py, on <image>
 
 def _png_bytes(img):
     ba = QByteArray()
@@ -91,6 +93,8 @@ def save_ora(doc, path):
     root = ET.Element("image", w=str(doc.width), h=str(doc.height), version="0.0.3")
     if getattr(doc, "guides", None):
         root.set(GUIDES_ATTR, json.dumps([[o, v] for o, v in doc.guides]))
+    if getattr(doc, "paths", None):
+        root.set(PATHS_ATTR, json.dumps(pathlib.to_json(doc.paths), separators=(",", ":")))
     stack = ET.SubElement(root, "stack")
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr(zipfile.ZipInfo("mimetype"), "image/openraster", compress_type=zipfile.ZIP_STORED)
@@ -222,6 +226,12 @@ def load_ora(path):
             doc.guides = [(str(o), float(v)) for o, v in json.loads(gj) if o in ("h", "v")]
         except (ValueError, TypeError):
             doc.guides = []
+    pj = root.get(PATHS_ATTR)
+    if pj:
+        try:
+            doc.paths = pathlib.from_json(json.loads(pj))
+        except (ValueError, TypeError, AttributeError):
+            doc.paths = []
     return doc
 
 

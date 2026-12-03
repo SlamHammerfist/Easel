@@ -7,6 +7,7 @@ from PySide6.QtGui import QBitmap, QColor, QImage, QPainter, QPainterPath, QRegi
 
 from . import adjustments as adjlib
 from . import fx as fxlib
+from . import paths as pathlib
 from . import text as textlib
 from .imageops import LAYER_FORMAT
 
@@ -144,6 +145,7 @@ class Document(QObject):
     size_changed = Signal()
     dirty_changed = Signal(bool)
     guides_changed = Signal()
+    paths_changed = Signal()         # vector paths (Pen tool) or which one is active
 
     def __init__(self, width, height, background="#ffffff"):
         super().__init__()
@@ -153,6 +155,8 @@ class Document(QObject):
         self.active = 0
         self.selection = None          # QPainterPath in document pixels, or None
         self.guides = []               # [("h", y) | ("v", x)]: horizontal / vertical guide lines, in pixels
+        self.paths = []                # vector paths (see paths.py)
+        self.active_path = None        # index into paths of the one shown and edited, or None
         self._mask_cache = None
         self.path = None               # file it was opened from / saved to
         self.export_path = None
@@ -251,7 +255,7 @@ class Document(QObject):
     def _state(self):
         return {"w": self.width, "h": self.height, "layers": [l.copy() for l in self.layers],
                 "active": self.active, "sel": QPainterPath(self.selection) if self.selection is not None else None,
-                "guides": list(self.guides)}
+                "guides": list(self.guides), "paths": pathlib.copy_paths(self.paths), "active_path": self.active_path}
 
     def _restore(self, s):
         resized = (s["w"], s["h"]) != (self.width, self.height)
@@ -260,8 +264,12 @@ class Document(QObject):
         self.active = min(s["active"], len(self.layers) - 1)
         self.selection = QPainterPath(s["sel"]) if s["sel"] is not None else None
         self.guides = list(s.get("guides", []))
+        self.paths = pathlib.copy_paths(s.get("paths", []))
+        ap = s.get("active_path")
+        self.active_path = ap if ap is not None and ap < len(self.paths) else None
         self._mask_cache = None
         self.guides_changed.emit()
+        self.paths_changed.emit()
         if resized:
             self.size_changed.emit()
         self.layers_changed.emit()
@@ -1017,6 +1025,10 @@ class Document(QObject):
         if matrix is not None and self.guides:
             self.guides = [_map_guide(g, matrix) for g in self.guides]
             self.guides_changed.emit()
+        if matrix is not None and self.paths:
+            for p in self.paths:
+                pathlib.transform(p, matrix)
+            self.paths_changed.emit()
         self.size_changed.emit()
         self.layers_changed.emit()
         self.selection_changed.emit()
@@ -1111,6 +1123,90 @@ class Document(QObject):
             self.checkpoint("Clear Guides")
             self.guides = []
             self.guides_changed.emit()
+
+    # ------------------------------------------------------------ paths
+    @property
+    def vpath(self):
+        """The active vector path (`path` is the file name), or None."""
+        i = self.active_path
+        return self.paths[i] if i is not None and 0 <= i < len(self.paths) else None
+
+    def _path_name(self, base="Path"):
+        names = {p["name"] for p in self.paths}
+        n = 1
+        while f"{base} {n}" in names:
+            n += 1
+        return f"{base} {n}"
+
+    def add_path(self, path=None, label="New Path"):
+        """Add a path (an empty one by default), make it the active one; returns its index."""
+        self.checkpoint(label)
+        self.paths.append(path if path is not None else pathlib.new_path(self._path_name()))
+        self.active_path = len(self.paths) - 1
+        self.paths_changed.emit()
+        return self.active_path
+
+    def set_active_path(self, i):
+        """Show and edit path i (None: none). Not an undo step."""
+        i = i if i is not None and 0 <= i < len(self.paths) else None
+        if i != self.active_path:
+            self.active_path = i
+            self.paths_changed.emit()
+
+    def path_edit(self, label):
+        """Call before changing the active path's points in place; then call paths_changed.emit()."""
+        self.checkpoint(label)
+
+    def rename_path(self, i, name):
+        name = name.strip()
+        if not name or name == self.paths[i]["name"]:
+            return
+        self.checkpoint("Rename Path")
+        self.paths[i]["name"] = name
+        self.paths_changed.emit()
+
+    def delete_path(self, i=None):
+        i = self.active_path if i is None else i
+        if i is None or not 0 <= i < len(self.paths):
+            return
+        self.checkpoint("Delete Path")
+        del self.paths[i]
+        if self.active_path is not None:
+            if self.active_path == i:
+                self.active_path = None
+            elif self.active_path > i:
+                self.active_path -= 1
+        self.paths_changed.emit()
+
+    def duplicate_path(self, i=None):
+        i = self.active_path if i is None else i
+        if i is None:
+            return
+        p = pathlib.copy_path(self.paths[i])
+        p["name"] = self._path_name(p["name"].rstrip("0123456789 ") + " copy")             if not p["name"].endswith(" copy") else self._path_name(p["name"])
+        self.checkpoint("Duplicate Path")
+        self.paths.insert(i + 1, p)
+        self.active_path = i + 1
+        self.paths_changed.emit()
+
+    def path_from_selection(self):
+        """A new path tracing the selection's outline; returns its index (None without a selection)."""
+        if self.selection is None:
+            return None
+        p = pathlib.from_qpath(self.selection.simplified(), self._path_name())
+        if not p["subs"]:
+            return None
+        return self.add_path(p, "Make Path from Selection")
+
+    def selection_from_path(self, i=None, mode="new"):
+        i = self.active_path if i is None else i
+        if i is None or not 0 <= i < len(self.paths) or pathlib.is_empty(self.paths[i]):
+            return False
+        qp = pathlib.fill_qpath(self.paths[i])
+        if qp.boundingRect().width() < 0.5 or qp.boundingRect().height() < 0.5:
+            return False
+        self.combine_selection(qp.simplified(), mode, "Load Path as Selection")
+        return True
 
     # ------------------------------------------------------------ layer transforms
     def transform_layer(self, transform, label="Transform", smooth=True):

@@ -1,4 +1,4 @@
-"""Side panels: colours, layers and history."""
+"""Side panels: colours, layers, paths and history."""
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
 from . import theme
 from .document import BLEND_MODES, PASS
 from .icons import icon
+from . import paths as pathlib
 
 SWATCHES = ["#000000", "#ffffff", "#7f7f7f", "#c3c3c3", "#ef4444", "#f97316", "#f59e0b", "#eab308",
             "#84cc16", "#22c55e", "#10b981", "#14b8a6", "#06b6d4", "#3b82f6", "#6366f1", "#8b5cf6",
@@ -808,4 +809,206 @@ class HistoryPanel(QListWidget):
             "QListWidget::item { padding:6px 8px; border-radius:6px; }"
             f"QListWidget::item:selected {{ background:{t['checked_bg']}; color:{t['checked_fg']}; }}"
             f"QListWidget::item:hover:!selected {{ background:{t['hover']}; }}")
+        self.refresh()
+
+
+class _PathList(QListWidget):
+    """Clicking below the paths puts the active one away (nothing shown on the canvas)."""
+    def mousePressEvent(self, e):
+        if self.itemAt(e.position().toPoint()) is None:
+            self.setCurrentRow(-1)
+            self.clearSelection()
+            return
+        super().mousePressEvent(e)
+
+
+class PathsPanel(QWidget):
+    """The document's vector paths: choose the one shown and edited, rename, fill, stroke, make selections."""
+    THUMB = QSize(44, 32)
+
+    def __init__(self):
+        super().__init__()
+        self.doc = None
+        self._refreshing = False
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(8, 8, 8, 6)
+        lay.setSpacing(6)
+        self.list = _PathList()
+        self.list.setIconSize(self.THUMB)
+        self.list.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        self.list.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
+        self.list.currentRowChanged.connect(self._row_changed)
+        self.list.itemChanged.connect(self._renamed)
+        self.list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self._context)
+        lay.addWidget(self.list, 1)
+        self.empty = QLabel("No paths yet. Draw one with the Pen tool (P), or make one from a selection.")
+        self.empty.setWordWrap(True)
+        self.empty.setObjectName("mutedLabel")
+        self.empty.setAlignment(Qt.AlignHCenter | Qt.AlignTop)
+        lay.addWidget(self.empty)
+        bar = QHBoxLayout()
+        bar.setSpacing(2)
+        self.buttons = {}
+        for name, tip, method in (("fill", "Fill the path with the foreground colour", "fill_path"),
+                                  ("brush", "Stroke the path with the brush", "stroke_path_brush"),
+                                  ("path_sel", "Load the path as a selection (Ctrl+Enter)", "path_to_selection"),
+                                  ("sel_path", "Make a path from the selection", "selection_to_path"),
+                                  (None, None, None),
+                                  ("add", "New path", "new_path"),
+                                  ("copy", "Duplicate path", "duplicate_path"),
+                                  ("delete", "Delete path", "delete_path")):
+            if name is None:
+                bar.addStretch(1)
+                continue
+            b = QToolButton()
+            b.setIcon(icon(name))
+            b.setProperty("icon_name", name)
+            b.setToolTip(tip)
+            b.setAutoRaise(True)
+            b.clicked.connect(lambda _=False, m=method: self.doc and hasattr(self.window(), m)
+                              and getattr(self.window(), m)())
+            self.buttons[name] = b
+            bar.addWidget(b)
+        lay.addLayout(bar)
+        self._thumb_timer = QTimer(self, singleShot=True, interval=200, timeout=self._refresh_thumbs)
+        self.setEnabled(False)
+        self.refresh()
+
+    def set_document(self, doc):
+        if self.doc is not None:
+            for sig, slot in ((self.doc.paths_changed, self._changed), (self.doc.size_changed, self._changed),
+                              (self.doc.selection_changed, self._update_buttons)):
+                try:
+                    sig.disconnect(slot)
+                except (RuntimeError, TypeError):
+                    pass
+        self.doc = doc
+        self.setEnabled(doc is not None)
+        if doc is not None:
+            doc.paths_changed.connect(self._changed)
+            doc.size_changed.connect(self._changed)
+            doc.selection_changed.connect(self._update_buttons)
+        self.refresh()
+
+    def _changed(self):
+        # names and the current row at once; thumbnails a moment later (a drag changes them constantly)
+        self.refresh(thumbs=False)
+        self._thumb_timer.start()
+
+    def thumb(self, path):
+        doc = self.doc
+        t = theme.current
+        pm = QPixmap(self.THUMB)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        w, h = self.THUMB.width(), self.THUMB.height()
+        s = min((w - 4) / max(1, doc.width), (h - 4) / max(1, doc.height))
+        box = QRectF((w - doc.width * s) / 2, (h - doc.height * s) / 2, doc.width * s, doc.height * s)
+        p.setPen(QPen(QColor(t["icon_disabled"]), 1))
+        p.setBrush(Qt.NoBrush)
+        p.drawRect(box)
+        p.translate(box.topLeft())
+        p.scale(s, s)
+        col = QColor(t["icon"])
+        fill = QColor(col)
+        fill.setAlpha(70)
+        p.fillPath(pathlib.fill_qpath(path), fill)
+        pen = QPen(col, 1.2)
+        pen.setCosmetic(True)
+        p.strokePath(pathlib.to_qpath(path), pen)
+        p.end()
+        return QIcon(pm)
+
+    def refresh(self, thumbs=True):
+        self._refreshing = True
+        self.list.blockSignals(True)
+        doc = self.doc
+        paths = doc.paths if doc is not None else []
+        if self.list.count() != len(paths):
+            self.list.clear()
+            for _ in paths:
+                it = QListWidgetItem()
+                it.setFlags(it.flags() | Qt.ItemIsEditable)
+                self.list.addItem(it)
+            thumbs = True
+        for i, path in enumerate(paths):
+            it = self.list.item(i)
+            if it.text() != path["name"]:
+                it.setText(path["name"])
+            if thumbs:
+                it.setIcon(self.thumb(path))
+        cur = doc.active_path if doc is not None else None
+        self.list.setCurrentRow(cur if cur is not None else -1)
+        if cur is None:
+            self.list.clearSelection()
+        self.list.blockSignals(False)
+        self._refreshing = False
+        self.empty.setVisible(not paths)
+        self._update_buttons()
+
+    def _refresh_thumbs(self):
+        if self.doc is not None:
+            for i, path in enumerate(self.doc.paths):
+                if i < self.list.count():
+                    self.list.item(i).setIcon(self.thumb(path))
+
+    def _update_buttons(self):
+        doc = self.doc
+        vp = doc.vpath if doc is not None else None
+        drawn = vp is not None and not pathlib.is_empty(vp)
+        for name in ("fill", "brush", "path_sel"):
+            self.buttons[name].setEnabled(drawn)
+        for name in ("copy", "delete"):
+            self.buttons[name].setEnabled(vp is not None)
+        self.buttons["sel_path"].setEnabled(doc is not None and doc.selection is not None)
+
+    def _row_changed(self, row):
+        if self.doc is not None and not self._refreshing:
+            self.doc.set_active_path(row if row >= 0 else None)
+
+    def _renamed(self, item):
+        if self.doc is None or self._refreshing:
+            return
+        i = self.list.row(item)
+        if 0 <= i < len(self.doc.paths):
+            name = item.text().strip()
+            if name:
+                self.doc.rename_path(i, name)
+            else:
+                self.refresh(thumbs=False)
+
+    def rename(self):
+        it = self.list.currentItem()
+        if it is not None:
+            self.list.editItem(it)
+
+    def _context(self, pos):
+        if self.doc is None:
+            return
+        it = self.list.itemAt(pos)
+        if it is not None:
+            self.doc.set_active_path(self.list.row(it))
+        win = self.window()
+        m = QMenu(self)
+        for name in ("act_new_path", "act_dup_path", "act_rename_path", "act_delete_path", None,
+                     "act_fill_path", "act_stroke_path", None, "act_path_sel", "act_sel_path"):
+            if name is None:
+                m.addSeparator()
+            elif hasattr(win, name):
+                m.addAction(getattr(win, name))
+        m.exec(self.list.viewport().mapToGlobal(pos))
+
+    def restyle(self):
+        t = theme.current
+        self.setStyleSheet(
+            f"QListWidget {{ background:transparent; border:none; outline:none; }}"
+            "QListWidget::item { padding:4px 6px; border-radius:6px; }"
+            f"QListWidget::item:selected {{ background:{t['checked_bg']}; color:{t['checked_fg']}; }}"
+            f"QListWidget::item:hover:!selected {{ background:{t['hover']}; }}"
+            f"QToolButton {{ border:none; border-radius:6px; padding:4px; }}"
+            f"QToolButton:hover {{ background:{t['hover']}; }}")
+        for b in self.buttons.values():
+            b.setIcon(icon(b.property("icon_name")))
         self.refresh()

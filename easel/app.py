@@ -3,7 +3,7 @@ import os
 import sys
 import time
 
-from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSettings, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSettings, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import (
     QAction, QActionGroup, QColor, QDesktopServices, QFont, QGuiApplication, QImage, QKeySequence, QPainter,
     QIcon, QPixmap, QTransform,
@@ -11,7 +11,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication, QCheckBox, QColorDialog, QComboBox, QFileDialog, QFontComboBox, QFrame, QHBoxLayout, QInputDialog, QLabel, QListWidget,
     QListWidgetItem, QMainWindow, QMenu, QMessageBox, QPushButton, QSlider, QSpinBox, QSplitter, QStackedWidget,
-    QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget, QSizePolicy,
+    QTabWidget, QToolBar, QToolButton, QVBoxLayout, QWidget, QSizePolicy, QGridLayout,
 )
 
 from . import APP_NAME, APP_VERSION
@@ -21,7 +21,8 @@ from . import imageops as ops
 from . import theme
 from . import text as textlib
 from .log import log, log_dir
-from .canvas import PAINT_TOOLS, SHAPE_TOOLS, CanvasView, ToolOptions, ViewPrefs
+from .canvas import PAINT_TOOLS, PATH_TOOLS, SHAPE_TOOLS, CanvasView, ToolOptions, ViewPrefs
+from . import paths as pathlib
 from .retouch import STRENGTH_TOOLS
 from . import fx as fxlib
 from .adjustments import ADJUSTMENTS, INSTANT
@@ -32,7 +33,7 @@ from .chrome import FloatPanel, ToolGroupButton, icon_file
 from .document import Document, mask_to_path, new_image, rect_path
 from .icons import app_icon, icon
 from .updater import UpdateChecker, current_version, install_root, launch_app_update, launch_installer
-from .panels import ColorPanel, HistoryPanel, LayersPanel
+from .panels import ColorPanel, HistoryPanel, LayersPanel, PathsPanel
 
 TOOLS = {
     # key: (label, tooltip)
@@ -62,6 +63,9 @@ TOOLS = {
     "fill": ("Paint Bucket", "Fill an area of similar colour (G)"),
     "gradient": ("Gradient", "Drag to draw a gradient (G). Shift snaps to 45°"),
     "text": ("Text", "Click to add text on a new layer (T)"),
+    "pen": ("Pen", "Draw paths (P): click for corners, drag for curves, click the first point to close"),
+    "path_select": ("Path Selection", "Select and move whole shapes of a path (A). Alt+drag copies"),
+    "direct_select": ("Direct Selection", "Move anchor points and their handles (A). Shift+click adds points"),
     "rect": ("Rectangle", "Draw a rectangle (U). Shift makes a square"),
     "round_rect": ("Rounded Rectangle", "Draw a rectangle with rounded corners (U). Shift makes a square"),
     "ellipse": ("Ellipse", "Draw an ellipse (U). Shift makes a circle"),
@@ -76,12 +80,13 @@ TOOLS = {
 TOOL_GROUPS = [["move"], None, ["rect_select", "ellipse_select"], ["lasso", "poly_lasso"], ["wand", "quick_select"], ["crop"], None,
                ["brush", "pencil"], ["heal"], ["clone"], ["eraser", "bg_eraser", "magic_eraser"], ["fill", "gradient"],
                ["blur", "sharpen", "smudge"], ["dodge", "burn", "sponge"], None,
-               ["text"], ["rect", "round_rect", "ellipse", "polygon", "star", "line", "arrow", "custom"], ["eyedropper"], None, ["hand"], ["zoom"]]
+               ["text"], ["pen"], ["path_select", "direct_select"], ["rect", "round_rect", "ellipse", "polygon", "star", "line", "arrow", "custom"], ["eyedropper"], None, ["hand"], ["zoom"]]
 TOOL_KEYS = {"V": ["move"], "M": ["rect_select", "ellipse_select"], "L": ["lasso", "poly_lasso"], "W": ["wand", "quick_select"], "C": ["crop"],
              "I": ["eyedropper"], "B": ["brush", "pencil"], "S": ["clone"], "E": ["eraser", "bg_eraser", "magic_eraser"],
              "J": ["heal"],
              "R": ["blur", "sharpen", "smudge"], "O": ["dodge", "burn", "sponge"],
-             "G": ["fill", "gradient"], "T": ["text"], "U": ["rect", "round_rect", "ellipse", "polygon", "star", "line", "arrow", "custom"], "H": ["hand"],
+             "G": ["fill", "gradient"], "T": ["text"], "P": ["pen"],
+             "A": ["path_select", "direct_select"], "U": ["rect", "round_rect", "ellipse", "polygon", "star", "line", "arrow", "custom"], "H": ["hand"],
              "Z": ["zoom"]}
 
 def settings():
@@ -322,6 +327,15 @@ class MainWindow(QMainWindow):
         self.act_fill_bg = A("Fill with &Background Colour", lambda: self.fill_selection(True), "Ctrl+Backspace")
         self.act_stroke = A("&Stroke Selection…", self.stroke_selection)
         self.act_caf = A("Content-&Aware Fill…", self.content_aware_fill, "Shift+Backspace")
+        # paths
+        self.act_fill_path = A("Fill &Path", self.fill_path)
+        self.act_stroke_path = A("Stro&ke Path…", self.stroke_path)
+        self.act_path_sel = A("Load &Path as Selection", self.path_to_selection, ["Ctrl+Return", "Ctrl+Enter"])
+        self.act_sel_path = A("Make Pat&h from Selection", self.selection_to_path)
+        self.act_new_path = A("&New Path", self.new_path)
+        self.act_dup_path = A("&Duplicate Path", self.duplicate_path)
+        self.act_rename_path = A("&Rename Path…", self.rename_path)
+        self.act_delete_path = A("De&lete Path", self.delete_path)
         # image
         self.act_image_size = A("&Image Size…", self.image_size, "Ctrl+Alt+I")
         self.act_canvas_size = A("&Canvas Size…", self.canvas_size, "Ctrl+Alt+C")
@@ -493,6 +507,8 @@ class MainWindow(QMainWindow):
         e.addActions([self.act_cut, self.act_copy, self.act_copy_merged, self.act_paste, self.act_clear])
         e.addSeparator()
         e.addActions([self.act_fill_fg, self.act_fill_bg, self.act_caf, self.act_stroke])
+        e.addSeparator()
+        e.addActions([self.act_fill_path, self.act_stroke_path])
         i = m.addMenu("&Image")
         adj = i.addMenu("&Adjustments")
         for k in ("brightness", "levels", "curves", "exposure", None, "hue", "balance", "vibrance", None, "auto_levels",
@@ -546,6 +562,8 @@ class MainWindow(QMainWindow):
         s.addAction(self.act_color_range)
         mod = s.addMenu("&Modify")
         mod.addActions([self.act_sel_grow, self.act_sel_shrink, self.act_sel_feather])
+        s.addSeparator()
+        s.addActions([self.act_path_sel, self.act_sel_path])
         fl = m.addMenu("Fi&lter")
         blur = fl.addMenu("&Blur")
         blur.addActions([self.adjust_actions[k] for k in ("gaussian", "box", "motion")])
@@ -629,19 +647,30 @@ class MainWindow(QMainWindow):
         # ---- tool palette
         self.palette = FloatPanel(vertical=True)
         self.tool_buttons = []
+        self._palette_items = []          # buttons, with None between groups
         for group in TOOL_GROUPS:
             if group is None:
-                self.palette.add_separator()
+                self._palette_items.append(None)
                 continue
             b = ToolGroupButton([self.tool_actions[k] for k in group])
-            self.palette.lay.addWidget(b)
             self.tool_buttons.append(b)
+            self._palette_items.append(b)
+        self._palette_seps = []
+        self.palette_grid = QGridLayout()
+        self.palette_grid.setSpacing(2)
+        self.palette_grid.setContentsMargins(0, 0, 0, 0)
+        self.palette.lay.addLayout(self.palette_grid)
         self.palette.lay.addStretch(1)
+        self._palette_cols = 0
+        self._layout_palette(1)
         left = QWidget()
+        left.setMinimumHeight(1)          # a short window gets a two-column palette instead of growing
         ll = QVBoxLayout(left)
         ll.setContentsMargins(2, 0, 0, 0)
         ll.addWidget(self.palette)
         ll.addStretch(1)
+        left.installEventFilter(self)
+        self.palette_host = left
         # ---- documents
         self.tabs = QTabWidget()
         self.tabs.setTabsClosable(True)
@@ -665,7 +694,9 @@ class MainWindow(QMainWindow):
         self.side_tabs.setDocumentMode(True)
         self.layers = LayersPanel()
         self.history = HistoryPanel()
+        self.paths_panel = PathsPanel()
         self.side_tabs.addTab(self.layers, "Layers")
+        self.side_tabs.addTab(self.paths_panel, "Paths")
         self.side_tabs.addTab(self.history, "History")
         rl.addWidget(self.side_tabs, 1)
         right.setMinimumWidth(270)
@@ -695,6 +726,43 @@ class MainWindow(QMainWindow):
         self.opts.changed.connect(self._save_tool_settings)
         self.opts.colors_changed.connect(self._save_tool_settings)
         self._refresh_recent()
+
+    def _layout_palette(self, cols):
+        """Tools in one column, or two (side by side within each group) when the window is too short."""
+        if cols == self._palette_cols:
+            return
+        g = self.palette_grid
+        while g.count():
+            g.takeAt(0)
+        for sep in self._palette_seps:
+            sep.deleteLater()
+        self._palette_seps = []
+        row = col = 0
+        for item in self._palette_items:
+            if item is None:
+                if col:
+                    row, col = row + 1, 0
+                sep = QFrame()
+                sep.setObjectName("floatSep")
+                sep.setFixedHeight(1)
+                g.addWidget(sep, row, 0, 1, cols)
+                self._palette_seps.append(sep)
+                row += 1
+                continue
+            g.addWidget(item, row, col)
+            col += 1
+            if col == cols:
+                row, col = row + 1, 0
+        self._palette_cols = cols
+        self.palette.adjustSize()
+
+    def eventFilter(self, obj, e):
+        if obj is getattr(self, "palette_host", None) and e.type() == QEvent.Resize:
+            if self._palette_cols == 1:
+                self._palette_one_col_h = self.palette.sizeHint().height()
+            need = getattr(self, "_palette_one_col_h", 0)
+            self._layout_palette(2 if obj.height() < need else 1)
+        return super().eventFilter(obj, e)
 
     # ------------------------------------------------------------ styles
     def _apply_styles(self):
@@ -773,6 +841,7 @@ class MainWindow(QMainWindow):
             f"QTabBar::tab:hover:!selected {{ color:{t['text']}; }}")
         self.palette.restyle()
         self.layers.restyle()
+        self.paths_panel.restyle()
         self.history.restyle()
         self.welcome.restyle()
         self.welcome.setStyleSheet(f"background:{t['canvas']};")
@@ -1090,6 +1159,25 @@ class MainWindow(QMainWindow):
             bar.addWidget(lock)
             bar.addSeparator()
             hint("Drag to move the layer or the selected pixels; drag a handle to transform. Arrows nudge.")
+        elif tool in PATH_TOOLS:
+            if tool == "pen":
+                check("Auto Add/Delete", o.pen_auto, lambda v: o.set(pen_auto=v))
+                bar.widgetForAction(bar.actions()[-1]).setToolTip(
+                    "Click a curve to add a point to it, click a point to delete it")
+                bar.addSeparator()
+            bar.addWidget(QLabel("Make"))
+            for text, fn, tip in (("Selection", self.path_to_selection, "Load the path as a selection (Ctrl+Enter)"),
+                                  ("Fill", self.fill_path, "Fill the path with the foreground colour"),
+                                  ("Stroke…", self.stroke_path, "Paint along the path with a brush")):
+                b = QPushButton(text)
+                b.setToolTip(tip)
+                b.clicked.connect(fn)
+                bar.addWidget(b)
+            bar.addSeparator()
+            hint({"pen": "Ctrl: adjust points · Alt+click a point: corner / curve · Enter: finish · Esc: put away",
+                  "path_select": "Click a shape to select it, drag to move · Alt+drag copies · Delete removes",
+                  "direct_select": "Drag points and handles · Alt+drag a handle: bend one side only · "
+                                   "Delete removes points"}[tool])
         elif tool == "eyedropper":
             hint("Click: foreground colour.  Alt+click: background colour.  Samples all visible layers.")
         elif tool == "text":
@@ -1165,6 +1253,7 @@ class MainWindow(QMainWindow):
         doc.dirty_changed.connect(lambda on, doc=doc: on or self._autosave_clean(doc))
         doc.selection_changed.connect(self._update_actions)
         doc.layers_changed.connect(self._update_actions)
+        doc.paths_changed.connect(lambda v=v: v is self.view and self._update_path_actions())
         doc.size_changed.connect(self._update_status)
         i = self.tabs.addTab(v, doc.title())
         self.tabs.setCurrentIndex(i)
@@ -1191,6 +1280,7 @@ class MainWindow(QMainWindow):
     def _doc_switched(self):
         d = self.doc
         self.layers.set_document(d)
+        self.paths_panel.set_document(d)
         self.history.set_document(d)
         if d is None:
             self.stack.setCurrentWidget(self.welcome)
@@ -1266,8 +1356,21 @@ class MainWindow(QMainWindow):
             for a in (self.act_mask_edit, self.act_mask_apply, self.act_mask_delete):
                 a.setEnabled(has_mask and not adj)
             self.act_mask_disable.setChecked(has_mask and not d.layer.mask_enabled)
+            self._update_path_actions()
         for a in self.theme_actions.values():
             a.setEnabled(True)
+
+    def _update_path_actions(self):
+        d = self.doc
+        if d is None:
+            return
+        vp = d.vpath
+        drawn = vp is not None and not pathlib.is_empty(vp)
+        for a in (self.act_fill_path, self.act_stroke_path, self.act_path_sel):
+            a.setEnabled(drawn)
+        for a in (self.act_dup_path, self.act_rename_path, self.act_delete_path):
+            a.setEnabled(vp is not None)
+        self.act_sel_path.setEnabled(d.selection is not None)
 
     def hint(self, text):
         self.st_hint.setText(text)
@@ -1846,6 +1949,64 @@ class MainWindow(QMainWindow):
         d.checkpoint("Content-Aware Fill")
         d.set_layer_image(ops.to_qimage(out))
 
+    # ------------------------------------------------------------ paths
+    def _show_paths(self):
+        self.side_tabs.setCurrentWidget(self.paths_panel)
+
+    @_need_doc
+    def new_path(self):
+        self.doc.add_path()
+        self._show_paths()
+        self.hint("Draw on it with the Pen tool (P).")
+
+    @_need_doc
+    def duplicate_path(self):
+        self.doc.duplicate_path()
+
+    @_need_doc
+    def delete_path(self):
+        self.doc.delete_path()
+
+    @_need_doc
+    def rename_path(self):
+        if self.doc.vpath is not None:
+            self._show_paths()
+            self.paths_panel.rename()
+
+    @_need_doc
+    def fill_path(self):
+        self.view.fill_path()
+
+    @_need_doc
+    def stroke_path_brush(self):
+        self.view.stroke_path("brush")
+
+    @_need_doc
+    def stroke_path(self):
+        vp = self.doc.vpath
+        if vp is None or pathlib.is_empty(vp):
+            self.hint("Draw a path with the Pen tool first, or choose one in the Paths panel.")
+            return
+        dlgw = dlg.StrokePathDialog(self, getattr(self, "_stroke_tool", "brush"), self.opts.size)
+        if dlgw.exec() != dlg.QDialog.Accepted:
+            return
+        tool, size = dlgw.values()
+        self._stroke_tool = tool
+        self.view.stroke_path(tool, size)
+
+    @_need_doc
+    def path_to_selection(self):
+        if not self.doc.selection_from_path():
+            self.hint("Draw a path with the Pen tool first, or choose one in the Paths panel.")
+
+    @_need_doc
+    def selection_to_path(self):
+        if self.doc.path_from_selection() is None:
+            self.hint("Make a selection first.")
+            return
+        self._show_paths()
+        self.hint("Made a path from the selection. Adjust it with the Direct Selection tool (A).")
+
     @_need_pixels
     def stroke_selection(self):
         d = self.doc
@@ -2381,7 +2542,7 @@ class MainWindow(QMainWindow):
     def show_shortcuts(self):
         rows = [
             ("Tools", "V move · M marquee · L lasso · W magic wand · C crop · I eyedropper · B brush/pencil · "
-                      "J spot healing · S clone · E eraser / background / magic eraser · R blur/sharpen/smudge · O dodge/burn/sponge · G bucket/gradient · T text · U shapes · H hand · Z zoom "
+                      "J spot healing · S clone · E eraser / background / magic eraser · R blur/sharpen/smudge · O dodge/burn/sponge · G bucket/gradient · T text · P pen · A path selection / direct selection · U shapes · H hand · Z zoom "
                       "(Shift+letter cycles a group)"),
             ("Brush", "[ / ] size · Shift+[ / ] hardness · 1–0 opacity · Alt+click picks a colour · "
                       "Shift+click draws a straight line"),
@@ -2392,6 +2553,9 @@ class MainWindow(QMainWindow):
             ("Layers", "Ctrl+Shift+N new · Ctrl+J duplicate · Ctrl+Shift+J layer via cut · Ctrl+E merge down · "
                        "Ctrl+Shift+E merge visible · Delete deletes the layer (with no selection) · Ctrl+[ / ] move · Ctrl+T free transform · F2 rename · "
                        "Ctrl+\\ edit mask / pixels · Shift+click mask thumbnail turns it off"),
+            ("Paths", "Pen: click for corners, drag for curves, click the first point to close, Enter finishes · "
+                      "Ctrl edits points · Alt+click a point switches corner / curve · Ctrl+Enter loads the path "
+                      "as a selection"),
             ("Adjust", "Ctrl+L levels · Ctrl+M curves · Ctrl+U hue/saturation · Ctrl+B colour balance · Ctrl+I invert · "
                        "Ctrl+Shift+U desaturate · Ctrl+Shift+L auto levels"),
             ("View", "Ctrl+wheel or Ctrl +/- zoom · Ctrl+0 fit · Ctrl+1 100% · hold Space to pan · F11 full screen · "

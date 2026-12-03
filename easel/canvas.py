@@ -6,7 +6,7 @@ import numpy as np
 from PySide6.QtCore import QEvent, QLineF, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal, QObject
 from PySide6.QtGui import (
     QBrush, QColor, QCursor, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF,
-    QRadialGradient, QConicalGradient, QGuiApplication, QTransform,
+    QRadialGradient, QConicalGradient, QGuiApplication, QTransform, QPainterPathStroker,
 )
 from PySide6.QtWidgets import QAbstractScrollArea, QWidget
 
@@ -14,6 +14,7 @@ from .retouch import LABELS as RETOUCH_LABELS, RETOUCH_TOOLS, STRENGTH_TOOLS, Re
 from .heal import spot_heal
 from .selecttools import QuickSelect
 from . import shapes as shapelib
+from . import paths as pathlib
 from . import imageops as ops
 from . import text as textlib
 from . import theme
@@ -25,6 +26,8 @@ PAINT_TOOLS = ("brush", "pencil", "eraser", "clone", "heal") + RETOUCH_TOOLS
 SIZE_TOOLS = PAINT_TOOLS + ("quick_select",)
 SHAPE_TOOLS = ("rect", "round_rect", "ellipse", "polygon", "star", "line", "arrow", "custom")
 SELECT_TOOLS = ("rect_select", "ellipse_select", "lasso", "wand")
+PATH_TOOLS = ("pen", "path_select", "direct_select")
+PATH_DRAGS = ("pen_handle", "pen_convert", "path_handle", "path_move", "path_marquee")
 ZOOM_STEPS = [0.02, 0.03, 0.05, 0.0833, 0.125, 0.1667, 0.25, 0.333, 0.5, 0.667, 1, 1.5, 2, 3, 4, 5, 6, 8, 12,
               16, 24, 32, 48, 64]
 PAD = 48
@@ -32,6 +35,7 @@ RULER = 20                    # ruler thickness (px)
 SNAP_PX = 8                   # how close (in screen pixels) something has to come to snap
 GUIDE_COLOR = QColor(0, 190, 255)
 SNAP_COLOR = QColor(255, 40, 200)
+PATH_COLOR = QColor(30, 110, 255)
 RULER_STEPS = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000, 10000, 20000, 25000, 50000,
                100000]
 
@@ -204,6 +208,7 @@ class ToolOptions(QObject):
         self.bg_limits = "contiguous"    # background eraser: contiguous | discontiguous
         self.bg_tolerance = 50
         self.protect_fg = False          # background eraser: never erase the foreground colour
+        self.pen_auto = True             # Pen: click a curve to add a point, click a point to delete it
 
     def set(self, **kw):
         for k, v in kw.items():
@@ -300,6 +305,8 @@ class CanvasView(QAbstractScrollArea):
         self._caret_on = True
         self.caret_timer = QTimer(self, interval=530, timeout=self._blink)
         self.xform = None             # free transform in progress (see begin_transform)
+        self.pen_sub = None           # Pen: index (in the active path) of the open shape being drawn
+        self.path_sel = set()         # {(subpath, node)}: selected anchor points of the active path
         self._xform_internal = False
         self._controls_cache = None   # (key, doc rect) of the Move tool's transform controls
         self.setFrameShape(QAbstractScrollArea.NoFrame)
@@ -315,6 +322,7 @@ class CanvasView(QAbstractScrollArea):
         opts.changed.connect(self.viewport().update)
         opts.colors_changed.connect(self._text_color_from_palette)
         doc.guides_changed.connect(self.viewport().update)
+        doc.paths_changed.connect(self._paths_changed)
         self.ruler_h, self.ruler_v, self.ruler_corner = Ruler(self, "h"), Ruler(self, "v"), Ruler(self, None)
         self.prefs.changed.connect(self._prefs_changed)
         self._rebuild()
@@ -711,6 +719,7 @@ class CanvasView(QAbstractScrollArea):
         if self.pixel_grid and self.zoom >= 12:
             self._paint_grid(p, vis, o)
         self._paint_guides(p)
+        self._paint_paths(p)
         self._paint_overlays(p)
         p.end()
         self._update_rulers()
@@ -916,6 +925,549 @@ class CanvasView(QAbstractScrollArea):
         p.setPen(QColor("white"))
         p.drawText(QRectF(r), Qt.AlignCenter, text)
 
+
+    # ------------------------------------------------------------ paths (Pen, Path Selection, Direct Selection)
+    def _paths_changed(self):
+        """Keep the drawing state and the selected points valid after any change (undo, panel, file)."""
+        vp = self.doc.vpath
+        if vp is None:
+            self.pen_sub = None
+            self.path_sel = set()
+        else:
+            subs = vp["subs"]
+            if self.pen_sub is not None and (self.pen_sub >= len(subs) or subs[self.pen_sub]["closed"]
+                                             or not subs[self.pen_sub]["nodes"]):
+                self.pen_sub = None
+            self.path_sel = {(s, n) for s, n in self.path_sel if s < len(subs) and n < len(subs[s]["nodes"])}
+        self.viewport().update()
+
+    def finish_pen(self):
+        """End the open shape being drawn (it stays open; a lone point is dropped)."""
+        if self.pen_sub is not None:
+            s, self.pen_sub = self.pen_sub, None
+            vp = self.doc.vpath
+            if vp is not None and s < len(vp["subs"]) and len(vp["subs"][s]["nodes"]) < 2:
+                del vp["subs"][s]
+                self.path_sel = set()
+                self.doc.paths_changed.emit()
+            self.viewport().update()
+
+    def _visible_handles(self):
+        """[(s, n, "in" | "out")]: the handles shown (and draggable): those of the selected points and the
+        neighbouring handles on the curves next to them."""
+        vp = self.doc.vpath
+        if vp is None or self.tool == "path_select":
+            return []
+        out = set()
+        for s, n in self.path_sel:
+            sub = vp["subs"][s]
+            k = len(sub["nodes"])
+            nd = sub["nodes"][n]
+            if pathlib.has_in(nd) and (n > 0 or sub["closed"]):
+                out.add((s, n, "in"))
+            if pathlib.has_out(nd) and (n < k - 1 or sub["closed"] or (s == self.pen_sub and n == k - 1)):
+                out.add((s, n, "out"))
+            if n > 0 or sub["closed"]:
+                q = (n - 1) % k
+                if pathlib.has_out(sub["nodes"][q]):
+                    out.add((s, q, "out"))
+            if n < k - 1 or sub["closed"]:
+                q = (n + 1) % k
+                if pathlib.has_in(sub["nodes"][q]):
+                    out.add((s, q, "in"))
+        return sorted(out)
+
+    def _path_hit(self, pos):
+        """What's under pos (view coordinates) on the active path: ("handle", s, n, which),
+        ("anchor", s, n), ("segment", s, i, j, t) or None."""
+        vp = self.doc.vpath
+        if vp is None:
+            return None
+        tr = self.view_transform()
+        for s, n, which in self._visible_handles():
+            nd = vp["subs"][s]["nodes"][n]
+            h = tr.map(pathlib.h_in(nd) if which == "in" else pathlib.h_out(nd))
+            if QLineF(h, pos).length() <= 6:
+                return ("handle", s, n, which)
+        best = None
+        for s, sub in enumerate(vp["subs"]):
+            for n, nd in enumerate(sub["nodes"]):
+                dd = QLineF(tr.map(pathlib.anchor(nd)), pos).length()
+                if dd <= 6 and (best is None or dd < best[0]):
+                    best = (dd, s, n)
+        if best is not None:
+            return ("anchor", best[1], best[2])
+        pt = self.to_doc(pos)
+        tol = 5 / self.zoom
+        best = None
+        for s, sub in enumerate(vp["subs"]):
+            for i, j in pathlib.segments(sub):
+                t, dd = pathlib.nearest(sub, i, j, pt)
+                if dd <= tol and (best is None or dd < best[0]):
+                    best = (dd, s, i, j, t)
+        if best is not None:
+            return ("segment",) + best[1:]
+        return None
+
+    def _sub_at(self, pt, path):
+        """The subpath of `path` at document point pt: on its outline or inside it."""
+        st = QPainterPathStroker()
+        st.setWidth(10 / self.zoom)
+        for s in range(len(path["subs"]) - 1, -1, -1):
+            sub = path["subs"][s]
+            if len(sub["nodes"]) < 2:
+                continue
+            if st.createStroke(pathlib.sub_qpath(sub)).contains(pt):
+                return s
+            if pathlib.sub_qpath({"nodes": sub["nodes"], "closed": True}).contains(pt):
+                return s
+        return None
+
+    def _path_press(self, pos, pt, mods):
+        tool = self.tool
+        if tool == "pen" and mods & Qt.ControlModifier:
+            tool = "direct_select"        # Ctrl: adjust points without leaving the Pen
+        if tool == "pen":
+            self._pen_press(pos, pt, mods)
+        else:
+            self._path_select_press(tool, pos, pt, mods)
+        self.viewport().update()
+
+    def _pen_press(self, pos, pt, mods):
+        doc = self.doc
+        vp = doc.vpath
+        hit = self._path_hit(pos)
+        alt, shift = bool(mods & Qt.AltModifier), bool(mods & Qt.ShiftModifier)
+        if hit is not None and hit[0] == "handle":
+            self.drag = {"kind": "path_handle", "s": hit[1], "n": hit[2], "which": hit[3], "break": alt,
+                         "pending": "Move Handle"}
+            return
+        if alt and hit is not None and hit[0] == "anchor":
+            # convert point: dragging pulls out new smooth handles, a click makes it a corner
+            self.path_sel = {(hit[1], hit[2])}
+            self.drag = {"kind": "pen_convert", "s": hit[1], "n": hit[2], "pending": "Convert Point"}
+            return
+        if self.pen_sub is not None:
+            s = self.pen_sub
+            sub = vp["subs"][s]
+            nodes = sub["nodes"]
+            if hit is not None and hit[0] == "anchor" and hit[1] == s:
+                if hit[2] == 0 and len(nodes) >= 2:
+                    doc.path_edit("Close Path")
+                    sub["closed"] = True
+                    self.pen_sub = None
+                    self.path_sel = {(s, 0)}
+                    self.drag = {"kind": "pen_handle", "s": s, "n": 0}
+                    doc.paths_changed.emit()
+                    self.tool_hint.emit("Shape closed. Click to start another, or press Esc to put the path away.")
+                    return
+                if hit[2] == len(nodes) - 1:
+                    # drag from the last point: a new direction for the next curve only
+                    self.drag = {"kind": "pen_handle", "s": s, "n": hit[2], "out_only": True, "pending": "Pen"}
+                    return
+            last = pathlib.anchor(nodes[-1])
+            pt = _snap45(last, pt) if shift else self.snap_point(pt)
+            if QLineF(last, pt).length() * self.zoom < 1:
+                return
+            doc.path_edit("Add Anchor Point")
+            nodes.append(pathlib.node(pt.x(), pt.y()))
+            n = len(nodes) - 1
+            self.path_sel = {(s, n)}
+            self.drag = {"kind": "pen_handle", "s": s, "n": n}
+            doc.paths_changed.emit()
+            return
+        if vp is not None and hit is not None:
+            sub = vp["subs"][hit[1]]
+            if hit[0] == "anchor":
+                s, n = hit[1], hit[2]
+                k = len(sub["nodes"])
+                if not sub["closed"] and (n == k - 1 or n == 0):
+                    if n == 0 and k > 1:
+                        pathlib.reverse(sub)
+                    self.pen_sub = s
+                    self.path_sel = {(s, len(sub["nodes"]) - 1)}
+                    self.tool_hint.emit("Carrying on from the end of the shape.")
+                    return
+                if self.opts.pen_auto:
+                    doc.path_edit("Delete Anchor Point")
+                    del sub["nodes"][n]
+                    if len(sub["nodes"]) < 2:
+                        del vp["subs"][s]
+                    self.path_sel = set()
+                    doc.paths_changed.emit()
+                    return
+            elif hit[0] == "segment" and self.opts.pen_auto:
+                _, s, i, j, t = hit
+                doc.path_edit("Add Anchor Point")
+                k = pathlib.split(sub, i, j, t)
+                self.path_sel = {(s, k)}
+                doc.paths_changed.emit()
+                return
+        # a new shape: another subpath of the active path (or a new path)
+        pt = self.snap_point(pt)
+        if vp is None:
+            doc.add_path(label="Pen")
+            vp = doc.vpath
+        else:
+            doc.path_edit("Pen")
+        vp["subs"].append({"nodes": [pathlib.node(pt.x(), pt.y())], "closed": False})
+        self.pen_sub = len(vp["subs"]) - 1
+        self.path_sel = {(self.pen_sub, 0)}
+        self.drag = {"kind": "pen_handle", "s": self.pen_sub, "n": 0}
+        doc.paths_changed.emit()
+        self.tool_hint.emit("Click to add corners, drag to make curves. Click the first point to close; Enter or "
+                            "double-click finishes an open shape.")
+
+    def _path_select_press(self, tool, pos, pt, mods):
+        doc = self.doc
+        shift, alt = bool(mods & Qt.ShiftModifier), bool(mods & Qt.AltModifier)
+        vp = doc.vpath
+        hit = self._path_hit(pos)
+        if hit is None:
+            # a shape (of this path, or of another one) under the mouse?
+            order = ([doc.active_path] if vp is not None else []) + \
+                [k for k in range(len(doc.paths) - 1, -1, -1) if k != doc.active_path]
+            for k in order:
+                s = self._sub_at(pt, doc.paths[k])
+                if s is not None:
+                    if k != doc.active_path:
+                        doc.set_active_path(k)
+                        self.path_sel = set()
+                    vp = doc.vpath
+                    hit = ("sub", s)
+                    break
+        if hit is None:
+            self.drag = {"kind": "path_marquee", "start": pt, "end": pt, "shift": shift,
+                         "base": set(self.path_sel)}
+            return
+        if hit[0] == "handle" and tool == "direct_select":
+            self.drag = {"kind": "path_handle", "s": hit[1], "n": hit[2], "which": hit[3], "break": alt,
+                         "pending": "Move Handle"}
+            return
+        s = hit[1]
+        if tool == "path_select" or hit[0] == "sub":
+            grab = {(s, n) for n in range(len(vp["subs"][s]["nodes"]))}
+        elif hit[0] == "segment":
+            grab = {(s, hit[2]), (s, hit[3])}
+        else:
+            grab = {(s, hit[2])}
+        if shift:
+            if grab <= self.path_sel:
+                self.path_sel -= grab
+                return
+            self.path_sel |= grab
+        elif not grab <= self.path_sel:
+            self.path_sel = set(grab)
+        pending = "Move Anchor Points" if tool == "direct_select" else "Move Path"
+        if alt and tool == "path_select":
+            # Alt+drag: copies of the selected shapes
+            doc.path_edit("Duplicate Shape")
+            new = set()
+            for a in sorted({a for a, _ in self.path_sel}):
+                c = pathlib.copy_path({"name": "", "subs": [vp["subs"][a]]})["subs"][0]
+                vp["subs"].append(c)
+                new |= {(len(vp["subs"]) - 1, n) for n in range(len(c["nodes"]))}
+            self.path_sel = new
+            pending = None
+            doc.paths_changed.emit()
+        self._begin_path_move(pt, pending)
+
+    def _begin_path_move(self, pt, pending):
+        vp = self.doc.vpath
+        pts = [pathlib.anchor(vp["subs"][s]["nodes"][n]) for s, n in self.path_sel]
+        box = None
+        if pts:
+            xs, ys = [q.x() for q in pts], [q.y() for q in pts]
+            box = QRectF(min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
+        self.drag = {"kind": "path_move", "start": pt, "orig": pathlib.copy_path(vp), "box": box,
+                     "pending": pending, "moved": False}
+
+    def _record(self, d):
+        """Take the undo step a path drag holds back until something actually changes."""
+        label = d.pop("pending", None)
+        if label:
+            self.doc.path_edit(label)
+
+    def _path_drag(self, d, pt, mods):
+        doc = self.doc
+        vp = doc.vpath
+        if vp is None:
+            return
+        kind = d["kind"]
+        shift = bool(mods & Qt.ShiftModifier)
+        if kind in ("pen_handle", "pen_convert"):
+            nd = vp["subs"][d["s"]]["nodes"][d["n"]]
+            a = pathlib.anchor(nd)
+            q = _snap45(a, pt) if shift else pt
+            if not d.get("moved") and QLineF(a, q).length() * self.zoom < 3:
+                return
+            self._record(d)
+            d["moved"] = True
+            if d.get("out_only"):
+                nd[pathlib.OX], nd[pathlib.OY] = q.x(), q.y()
+                nd[pathlib.SMOOTH] = 0
+            else:
+                pathlib.set_out(nd, q)
+        elif kind == "path_handle":
+            nd = vp["subs"][d["s"]]["nodes"][d["n"]]
+            a = pathlib.anchor(nd)
+            q = _snap45(a, pt) if shift else pt
+            self._record(d)
+            pathlib.move_handle(nd, d["which"], q, keep_smooth=not d["break"])
+        elif kind == "path_move":
+            delta = pt - d["start"]
+            if not d["moved"] and QLineF(QPointF(), delta).length() * self.zoom < 2:
+                return
+            axes = "xy"
+            if shift:
+                delta = QPointF(delta.x(), 0) if abs(delta.x()) >= abs(delta.y()) else QPointF(0, delta.y())
+                axes = "x" if delta.y() == 0 else "y"
+            box = d["box"]
+            if box is not None and self.prefs.snap:
+                m = box.translated(delta)
+                delta += self.snap_box(QRectF(m.x(), m.y(), max(m.width(), 1e-6), max(m.height(), 1e-6)),
+                                       (), axes)
+            self._record(d)
+            d["moved"] = True
+            orig = d["orig"]
+            for s, n in self.path_sel:
+                if s >= len(orig["subs"]) or n >= len(orig["subs"][s]["nodes"]):
+                    continue
+                nd = list(orig["subs"][s]["nodes"][n])
+                pathlib.translate_node(nd, delta.x(), delta.y())
+                vp["subs"][s]["nodes"][n] = nd
+        elif kind == "path_marquee":
+            d["end"] = pt
+            self.viewport().update()
+            return
+        doc.paths_changed.emit()
+
+    def _path_release(self, d):
+        doc = self.doc
+        vp = doc.vpath
+        kind = d["kind"]
+        if vp is None:
+            return
+        if kind == "pen_convert" and not d.get("moved"):
+            nd = vp["subs"][d["s"]]["nodes"][d["n"]]
+            if pathlib.has_in(nd) or pathlib.has_out(nd):
+                self._record(d)
+                pathlib.make_corner(nd)
+                doc.paths_changed.emit()
+        elif kind == "path_marquee":
+            r = QRectF(d["start"], d["end"]).normalized()
+            if r.width() * self.zoom < 2 and r.height() * self.zoom < 2:
+                if not d["shift"]:
+                    self.path_sel = set()
+            else:
+                got = set()
+                for s, sub in enumerate(vp["subs"]):
+                    inside = [n for n, nd in enumerate(sub["nodes"]) if r.contains(pathlib.anchor(nd))]
+                    if inside:
+                        got |= ({(s, n) for n in range(len(sub["nodes"]))} if self.tool == "path_select"
+                                else {(s, n) for n in inside})
+                self.path_sel = (d["base"] | got) if d["shift"] else got
+        self.viewport().update()
+
+    def _path_key(self, e):
+        """Keys for the path tools. Returns whether the key was used."""
+        k = e.key()
+        doc = self.doc
+        vp = doc.vpath
+        if e.modifiers() & (Qt.ControlModifier | Qt.AltModifier):
+            return False
+        if k in (Qt.Key_Return, Qt.Key_Enter):
+            if self.pen_sub is not None:
+                self.finish_pen()
+                return True
+            return False
+        if k == Qt.Key_Escape:
+            if self.pen_sub is not None:
+                self.finish_pen()
+            elif self.path_sel:
+                self.path_sel = set()
+                self.viewport().update()
+            elif vp is not None:
+                doc.set_active_path(None)
+            else:
+                return False
+            return True
+        if vp is None:
+            return False
+        if k in (Qt.Key_Backspace, Qt.Key_Delete):
+            if self.pen_sub is not None and self.tool == "pen":
+                nodes = vp["subs"][self.pen_sub]["nodes"]
+                doc.path_edit("Delete Anchor Point")
+                nodes.pop()
+                if not nodes:
+                    del vp["subs"][self.pen_sub]
+                    self.pen_sub = None
+                    self.path_sel = set()
+                else:
+                    self.path_sel = {(self.pen_sub, len(nodes) - 1)}
+                doc.paths_changed.emit()
+                return True
+            if self.path_sel:
+                self.delete_path_points()
+                return True
+            return False
+        if k in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down) and self.path_sel:
+            step = 10 if e.modifiers() & Qt.ShiftModifier else 1
+            dx = {Qt.Key_Left: -step, Qt.Key_Right: step}.get(k, 0)
+            dy = {Qt.Key_Up: -step, Qt.Key_Down: step}.get(k, 0)
+            doc.path_edit("Nudge Anchor Points")
+            for s, n in self.path_sel:
+                pathlib.translate_node(vp["subs"][s]["nodes"][n], dx, dy)
+            doc.paths_changed.emit()
+            return True
+        return False
+
+    def delete_path_points(self):
+        """Delete the selected anchor points (a shape left with fewer than two points goes)."""
+        vp = self.doc.vpath
+        if vp is None or not self.path_sel:
+            return
+        self.doc.path_edit("Delete Anchor Points" if len(self.path_sel) > 1 else "Delete Anchor Point")
+        for s in sorted({s for s, _ in self.path_sel}, reverse=True):
+            gone = {n for a, n in self.path_sel if a == s}
+            sub = vp["subs"][s]
+            sub["nodes"] = [nd for n, nd in enumerate(sub["nodes"]) if n not in gone]
+            if len(sub["nodes"]) < 2:
+                del vp["subs"][s]
+        self.path_sel = set()
+        self.pen_sub = None
+        self.doc.paths_changed.emit()
+
+    def _paint_paths(self, p):
+        vp = self.doc.vpath
+        if vp is None:
+            return
+        tr = self.view_transform()
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setBrush(Qt.NoBrush)
+        qp = tr.map(pathlib.to_qpath(vp))
+        p.setPen(QPen(QColor(255, 255, 255, 150), 3))
+        p.drawPath(qp)
+        p.setPen(QPen(PATH_COLOR, 1.2))
+        p.drawPath(qp)
+        if self.tool not in PATH_TOOLS:
+            p.restore()
+            return
+        # the next curve, following the mouse
+        if self.tool == "pen" and self.pen_sub is not None and self.drag is None and self.mouse_doc is not None \
+                and self.underMouse():
+            nd = vp["subs"][self.pen_sub]["nodes"][-1]
+            m = self.mouse_doc
+            if QGuiApplication.keyboardModifiers() & Qt.ShiftModifier:
+                m = _snap45(pathlib.anchor(nd), m)
+            band = QPainterPath(tr.map(pathlib.anchor(nd)))
+            band.cubicTo(tr.map(pathlib.h_out(nd)), tr.map(m), tr.map(m))
+            p.setPen(QPen(PATH_COLOR, 1, Qt.DashLine))
+            p.drawPath(band)
+        # handles
+        for s, n, which in self._visible_handles():
+            nd = vp["subs"][s]["nodes"][n]
+            a = tr.map(pathlib.anchor(nd))
+            h = tr.map(pathlib.h_in(nd) if which == "in" else pathlib.h_out(nd))
+            p.setPen(QPen(PATH_COLOR, 1))
+            p.drawLine(a, h)
+            p.setBrush(PATH_COLOR)
+            p.drawEllipse(h, 3, 3)
+            p.setBrush(Qt.NoBrush)
+        # anchor points
+        for s, sub in enumerate(vp["subs"]):
+            for n, nd in enumerate(sub["nodes"]):
+                a = tr.map(pathlib.anchor(nd))
+                p.setPen(QPen(PATH_COLOR, 1.2))
+                p.setBrush(PATH_COLOR if (s, n) in self.path_sel else QColor("white"))
+                p.drawRect(QRectF(a.x() - 3.5, a.y() - 3.5, 7, 7))
+        d = self.drag or {}
+        if d.get("kind") == "path_marquee":
+            r = tr.mapRect(QRectF(d["start"], d["end"]).normalized())
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QColor(255, 255, 255, 200), 1))
+            p.drawRect(r)
+            p.setPen(QPen(QColor(0, 0, 0, 200), 1, Qt.DashLine))
+            p.drawRect(r)
+        p.restore()
+
+    def _path_target_ok(self, what):
+        doc = self.doc
+        layer = doc.layer
+        if layer.is_group:
+            self.tool_hint.emit(f"“{layer.name}” is a group. Choose one of its layers to {what} on.")
+            return False
+        if layer.adjust is not None and not doc.editing_mask:
+            self.tool_hint.emit(f"“{layer.name}” is an adjustment layer. Choose a pixel layer to {what} on.")
+            return False
+        if not doc.shown(doc.active):
+            self.tool_hint.emit(f"The current layer is hidden. Show it to {what} on it.")
+            return False
+        return True
+
+    def fill_path(self, color=None):
+        """Fill the active path's shapes on the current layer with the foreground colour."""
+        vp = self.doc.vpath
+        if vp is None or pathlib.is_empty(vp):
+            self.tool_hint.emit("Draw a path with the Pen tool first, or choose one in the Paths panel.")
+            return False
+        if not self._path_target_ok("fill"):
+            return False
+        if self.text_edit is not None:
+            self.commit_text()
+        d = self.doc
+        img = QImage(d.target)
+        p = QPainter(img)
+        p.setRenderHint(QPainter.Antialiasing, self.opts.antialias)
+        if d.selection is not None:
+            p.setClipPath(d.selection)
+        if d.target_locked:
+            p.setCompositionMode(QPainter.CompositionMode_SourceAtop)
+        p.fillPath(pathlib.fill_qpath(vp), QColor(color) if color is not None else self.opts.primary)
+        p.end()
+        d.checkpoint("Fill Path")
+        d.set_layer_image(img)
+        return True
+
+    def stroke_path(self, tool="brush", size=None):
+        """Paint along the active path with the Brush, Pencil or Eraser and its current settings."""
+        vp = self.doc.vpath
+        lines = pathlib.polylines(vp) if vp is not None else []
+        if not lines:
+            self.tool_hint.emit("Draw a path with the Pen tool first, or choose one in the Paths panel.")
+            return False
+        if not self._path_target_ok("paint"):
+            return False
+        if self.text_edit is not None:
+            self.commit_text()
+        if self.drag is not None:
+            self._cancel_drag()
+        saved_tool, saved_size = self.tool, self.opts.size
+        self.tool = tool
+        if size is not None:
+            self.opts.size = size         # just for this stroke (no `changed` signal)
+        try:
+            for k, (pts, closed) in enumerate(lines):
+                if k == 0:
+                    self._begin_stroke(pts[0], False)
+                else:
+                    d = self.drag
+                    d["last"] = pts[0] if tool != "pencil" else QPointF(math.floor(pts[0].x()) + 0.5,
+                                                                         math.floor(pts[0].y()) + 0.5)
+                    d["residue"] = 0.0
+                    self._dab(d["last"])
+                for q in pts[1:]:
+                    self._stroke_to(q)
+            d, self.drag = self.drag, None
+            label = {"brush": "Stroke Path", "pencil": "Stroke Path", "eraser": "Erase Along Path"}[tool]
+            self._commit(label, d["img"] if d else None)
+        finally:
+            self.tool = saved_tool
+            self.opts.size = saved_size
+            self._last_stroke_end = None
+        return True
+
     # ------------------------------------------------------------ tool switching
     def set_tool(self, tool):
         if self.text_edit is not None:
@@ -928,6 +1480,8 @@ class CanvasView(QAbstractScrollArea):
             self.cancel_crop()
         if self.poly is not None:
             self.cancel_poly()
+        if tool != "pen":
+            self.finish_pen()
         self.tool = tool
         self._update_cursor()
         self.viewport().update()
@@ -958,6 +1512,8 @@ class CanvasView(QAbstractScrollArea):
             "move": Qt.SizeAllCursor,
             "text": Qt.IBeamCursor,
             "eyedropper": Qt.CrossCursor,
+            "path_select": Qt.ArrowCursor,
+            "direct_select": Qt.PointingHandCursor,
         }.get(tool, Qt.CrossCursor)
         if tool in SIZE_TOOLS:
             cur = Qt.BlankCursor if self.opts.size * self.zoom >= 6 else Qt.CrossCursor
@@ -970,6 +1526,13 @@ class CanvasView(QAbstractScrollArea):
             return True
         if e.type() == QEvent.ShortcutOverride and self.poly is not None and \
                 e.key() in (Qt.Key_Backspace, Qt.Key_Delete, Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape):
+            e.accept()
+            return True
+        if e.type() == QEvent.ShortcutOverride and self.tool in PATH_TOOLS and self.xform is None and \
+                not e.modifiers() & (Qt.ControlModifier | Qt.AltModifier) and \
+                (self.pen_sub is not None or self.path_sel) and \
+                e.key() in (Qt.Key_Backspace, Qt.Key_Delete, Qt.Key_Return, Qt.Key_Enter, Qt.Key_Escape,
+                            Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down):
             e.accept()
             return True
         return super().event(e)
@@ -1032,6 +1595,8 @@ class CanvasView(QAbstractScrollArea):
                 self.nudge_transform({Qt.Key_Left: -step, Qt.Key_Right: step}.get(k, 0),
                                      {Qt.Key_Up: -step, Qt.Key_Down: step}.get(k, 0))
                 return
+        if self.tool in PATH_TOOLS and self.drag is None and self.xform is None and self._path_key(e):
+            return
         if k == Qt.Key_Escape:
             if self.drag is not None:
                 self._cancel_drag()
@@ -1084,6 +1649,8 @@ class CanvasView(QAbstractScrollArea):
                 self.apply_crop()
             elif self.tool == "poly_lasso" and self.poly is not None:
                 self.finish_poly()
+            elif self.tool == "pen":
+                self.finish_pen()     # (the first click already placed the point)
             else:
                 self._press(e)
             return True
@@ -1132,6 +1699,9 @@ class CanvasView(QAbstractScrollArea):
                 return
         if tool == "zoom":
             (self.zoom_out if alt else self.zoom_in)(pos)
+            return
+        if tool in PATH_TOOLS:
+            self._path_press(pos, pt, mods)
             return
         if tool == "eyedropper" or (alt and tool in ("brush", "pencil", "fill", "gradient") + SHAPE_TOOLS):
             self._pick(pt, secondary=(tool == "eyedropper" and alt))
@@ -1215,8 +1785,12 @@ class CanvasView(QAbstractScrollArea):
                 self.viewport().setCursor(self._xform_cursor(pos))
             elif self.tool == "move":
                 self._update_cursor()
-            elif self.tool in SIZE_TOOLS or self.tool == "clone" or self.poly is not None:
+            elif self.tool in SIZE_TOOLS or self.tool == "clone" or self.poly is not None or \
+                    (self.tool == "pen" and self.pen_sub is not None):
                 self.viewport().update()
+            return
+        if d["kind"] in PATH_DRAGS:
+            self._path_drag(d, pt, e.modifiers())
             return
         if d["kind"] == "xform":
             self._xform_drag(pt, e.modifiers())
@@ -1303,6 +1877,9 @@ class CanvasView(QAbstractScrollArea):
         self.drag = None
         if kind == "xform":
             self._preview_transform()     # full quality now the drag is over
+            return
+        if kind in PATH_DRAGS:
+            self._path_release(d)
             return
         if kind == "stroke":
             if self.tool == "heal" and "retouch" not in d:
