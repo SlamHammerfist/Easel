@@ -75,6 +75,7 @@ FX_ATTR = f"{{{EASEL_NS}}}effects"   # the layer style as JSON (other programs s
 ADJ_ATTR = f"{{{EASEL_NS}}}adjustment"  # an adjustment layer's kind and settings (elsewhere: an empty layer)
 COLLAPSED_ATTR = f"{{{EASEL_NS}}}collapsed"  # a group folded away in the Layers panel
 CLIP_ATTR = f"{{{EASEL_NS}}}clip"     # clipping mask (other programs show the layer unclipped)
+GUIDES_ATTR = f"{{{EASEL_NS}}}guides"  # guide lines as JSON [["h", y], ["v", x], ...] on <image>
 
 def _png_bytes(img):
     ba = QByteArray()
@@ -88,6 +89,8 @@ def _png_bytes(img):
 def save_ora(doc, path):
     tmp = path + ".easel-tmp"
     root = ET.Element("image", w=str(doc.width), h=str(doc.height), version="0.0.3")
+    if getattr(doc, "guides", None):
+        root.set(GUIDES_ATTR, json.dumps([[o, v] for o, v in doc.guides]))
     stack = ET.SubElement(root, "stack")
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr(zipfile.ZipInfo("mimetype"), "image/openraster", compress_type=zipfile.ZIP_STORED)
@@ -213,6 +216,12 @@ def load_ora(path):
         layers.append(Layer("Background", new_image(w, h)))
     doc.layers = list(reversed(layers))
     doc.active = len(doc.layers) - 1
+    gj = root.get(GUIDES_ATTR)
+    if gj:
+        try:
+            doc.guides = [(str(o), float(v)) for o, v in json.loads(gj) if o in ("h", "v")]
+        except (ValueError, TypeError):
+            doc.guides = []
     return doc
 
 

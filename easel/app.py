@@ -21,7 +21,7 @@ from . import imageops as ops
 from . import theme
 from . import text as textlib
 from .log import log, log_dir
-from .canvas import PAINT_TOOLS, SHAPE_TOOLS, CanvasView, ToolOptions
+from .canvas import PAINT_TOOLS, SHAPE_TOOLS, CanvasView, ToolOptions, ViewPrefs
 from .retouch import STRENGTH_TOOLS
 from . import fx as fxlib
 from .adjustments import ADJUSTMENTS, INSTANT
@@ -159,6 +159,12 @@ def _shape_icon(key):
     p.fillPath(shapelib.shape_path("custom", QRectF(3, 3, 30, 30), custom=key), QColor(current["icon"]))
     p.end()
     return QIcon(pm)
+
+
+# (ViewPrefs attribute, settings key, default)
+VIEW_PREFS = [("rulers", "rulers", False), ("guides", "show_guides", True), ("lock_guides", "lock_guides", False),
+              ("snap", "snap", True), ("snap_guides", "snap_guides", True), ("snap_canvas", "snap_canvas", True),
+              ("snap_layers", "snap_layers", True)]
 
 
 class MainWindow(QMainWindow):
@@ -400,6 +406,18 @@ class MainWindow(QMainWindow):
         self.act_actual = A("&Actual Pixels (100%)", lambda: self.view and self.view.set_zoom(1.0), "Ctrl+1")
         self.act_grid = A("Pixel &Grid", self.toggle_grid, checkable=True)
         self.act_grid.setChecked(self.settings.value("pixel_grid", True, type=bool))
+        # rulers, guides, snapping (shared by every open image, remembered)
+        self.view_prefs = ViewPrefs(**{k: self.settings.value(s, dflt, type=bool) for k, s, dflt in VIEW_PREFS})
+        self.view_pref_actions = {}
+        for key, text, sc in (("rulers", "&Rulers", "Ctrl+R"), ("guides", "&Guides", "Ctrl+;"),
+                              ("lock_guides", "&Lock Guides", "Ctrl+Alt+;"), ("snap", "Sn&ap", "Ctrl+Shift+;"),
+                              ("snap_guides", "&Guides", None), ("snap_canvas", "&Canvas Edges && Centre", None),
+                              ("snap_layers", "&Layers", None)):
+            a = A(text, lambda k=key: self._toggle_view_pref(k), sc, checkable=True)
+            self.view_pref_actions[key] = a
+        self.view_prefs.changed.connect(self._view_prefs_changed)
+        self.act_new_guide = A("&New Guide…", self.new_guide)
+        self.act_clear_guides = A("&Clear Guides", self.clear_guides)
         self.act_fullscreen = A("&Full Screen", self.toggle_fullscreen, "F11")
         self.theme_group = QActionGroup(self)
         self.theme_actions = {}
@@ -441,7 +459,9 @@ class MainWindow(QMainWindow):
         # commands that leave a free transform running (view changes, brush settings, undo cancels it)
         self._view_actions = {self.act_zoom_in, self.act_zoom_out, self.act_fit, self.act_actual, self.act_grid,
                               self.act_fullscreen, self.act_theme_toggle, self.act_shortcuts, self.act_about,
-                              self.act_menu, self.act_undo, self.act_redo, self.act_transform}
+                              self.act_menu, self.act_undo, self.act_redo, self.act_transform,
+                              self.act_new_guide, self.act_clear_guides, *self.view_pref_actions.values()}
+        self._view_prefs_changed()
         self._view_actions.update(a for a in self.actions() if a.text().startswith(
             ("Swap", "Default", "Smaller", "Bigger", "Softer", "Harder", "Opacity")))
 
@@ -539,6 +559,17 @@ class MainWindow(QMainWindow):
         v.addActions([self.act_zoom_in, self.act_zoom_out, self.act_fit, self.act_actual])
         v.addSeparator()
         v.addAction(self.act_grid)
+        va = self.view_pref_actions
+        v.addAction(va["rulers"])
+        v.addAction(va["guides"])
+        v.addAction(va["lock_guides"])
+        v.addAction(self.act_new_guide)
+        v.addAction(self.act_clear_guides)
+        v.addSeparator()
+        v.addAction(va["snap"])
+        snap_to = v.addMenu("Snap &To")
+        snap_to.addActions([va["snap_guides"], va["snap_canvas"], va["snap_layers"]])
+        v.addSeparator()
         th = v.addMenu("&Theme")
         th.addActions(list(self.theme_actions.values()))
         v.addAction(self.act_fullscreen)
@@ -1115,7 +1146,7 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ documents
     def add_document(self, doc, fit=True):
-        v = CanvasView(doc, self.opts)
+        v = CanvasView(doc, self.opts, self.view_prefs)
         v.pixel_grid = self.act_grid.isChecked()
         v.set_tool(self.tool)
         v.zoom_changed.connect(lambda z, v=v: v is self.view and self._update_zoom_label())
@@ -1188,6 +1219,7 @@ class MainWindow(QMainWindow):
         for a in self.actions():
             if a in (self.act_new, self.act_new_clip, self.act_open, self.act_quit, self.act_menu, self.act_shortcuts,
                      self.act_about, self.act_theme_toggle, self.act_fullscreen, self.act_grid) \
+                    or a in self.view_pref_actions.values() \
                     or a in self.tool_actions.values() or a.text().startswith(("Tool ", "Cycle tool", "Swap", "Default",
                                                                               "Smaller", "Bigger", "Softer", "Harder",
                                                                               "Opacity")):
@@ -2309,6 +2341,40 @@ class MainWindow(QMainWindow):
             self.tabs.widget(i).pixel_grid = on
             self.tabs.widget(i).viewport().update()
 
+    def _toggle_view_pref(self, key):
+        on = self.view_pref_actions[key].isChecked()
+        self.view_prefs.set(**{key: on})
+        if key == "rulers" and on:
+            self.hint("Drag from a ruler onto the image to add a guide. Drag a guide with the Move tool to move "
+                      "it, or back onto a ruler to remove it.")
+
+    def _view_prefs_changed(self):
+        p = self.view_prefs
+        for key, a in self.view_pref_actions.items():
+            a.setChecked(getattr(p, key))
+        for key in ("snap_guides", "snap_canvas", "snap_layers"):
+            self.view_pref_actions[key].setEnabled(p.snap)
+        for k, s, _d in VIEW_PREFS:
+            self.settings.setValue(s, getattr(p, k))
+
+    @_need_doc
+    def new_guide(self):
+        d = self.doc
+        dlgw = dlg.NewGuideDialog(self, d.width, d.height, getattr(self, "_guide_orient", "v"))
+        if dlgw.exec() != dlg.QDialog.Accepted:
+            return
+        orient, pos = dlgw.values()
+        self._guide_orient = orient
+        self.view_prefs.set(guides=True)
+        d.add_guide(orient, pos)
+
+    @_need_doc
+    def clear_guides(self):
+        if not self.doc.guides:
+            self.hint("This image has no guides.")
+            return
+        self.doc.clear_guides()
+
     def toggle_fullscreen(self):
         self.showNormal() if self.isFullScreen() else self.showFullScreen()
 
@@ -2328,7 +2394,8 @@ class MainWindow(QMainWindow):
                        "Ctrl+\\ edit mask / pixels · Shift+click mask thumbnail turns it off"),
             ("Adjust", "Ctrl+L levels · Ctrl+M curves · Ctrl+U hue/saturation · Ctrl+B colour balance · Ctrl+I invert · "
                        "Ctrl+Shift+U desaturate · Ctrl+Shift+L auto levels"),
-            ("View", "Ctrl+wheel or Ctrl +/- zoom · Ctrl+0 fit · Ctrl+1 100% · hold Space to pan · F11 full screen"),
+            ("View", "Ctrl+wheel or Ctrl +/- zoom · Ctrl+0 fit · Ctrl+1 100% · hold Space to pan · F11 full screen · "
+                     "Ctrl+R rulers · Ctrl+; guides · Ctrl+Alt+; lock guides · Ctrl+Shift+; snap"),
             ("File", "Ctrl+N new · Ctrl+O open · Ctrl+S save · Ctrl+Shift+S save as · Ctrl+Alt+S export · "
                      "Ctrl+V paste as layer · Ctrl+Alt+N new from clipboard"),
         ]

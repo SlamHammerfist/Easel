@@ -8,7 +8,7 @@ from PySide6.QtGui import (
     QBrush, QColor, QCursor, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF,
     QRadialGradient, QConicalGradient, QGuiApplication, QTransform,
 )
-from PySide6.QtWidgets import QAbstractScrollArea
+from PySide6.QtWidgets import QAbstractScrollArea, QWidget
 
 from .retouch import LABELS as RETOUCH_LABELS, RETOUCH_TOOLS, STRENGTH_TOOLS, RetouchStroke
 from .heal import spot_heal
@@ -28,6 +28,139 @@ SELECT_TOOLS = ("rect_select", "ellipse_select", "lasso", "wand")
 ZOOM_STEPS = [0.02, 0.03, 0.05, 0.0833, 0.125, 0.1667, 0.25, 0.333, 0.5, 0.667, 1, 1.5, 2, 3, 4, 5, 6, 8, 12,
               16, 24, 32, 48, 64]
 PAD = 48
+RULER = 20                    # ruler thickness (px)
+SNAP_PX = 8                   # how close (in screen pixels) something has to come to snap
+GUIDE_COLOR = QColor(0, 190, 255)
+SNAP_COLOR = QColor(255, 40, 200)
+RULER_STEPS = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000, 10000, 20000, 25000, 50000,
+               100000]
+
+
+class ViewPrefs(QObject):
+    """View settings shared by every open document: rulers, guides and snapping."""
+    changed = Signal()
+
+    def __init__(self, **kw):
+        super().__init__()
+        self.rulers = False
+        self.guides = True             # show guides
+        self.lock_guides = False
+        self.snap = True
+        self.snap_guides = True
+        self.snap_canvas = True        # the canvas edges and centre
+        self.snap_layers = True        # the edges and centres of other layers' content
+        self.set(**kw)
+
+    def set(self, **kw):
+        changed = False
+        for k, v in kw.items():
+            if not hasattr(self, k):
+                raise AttributeError(k)
+            if getattr(self, k) != v:
+                setattr(self, k, v)
+                changed = True
+        if changed:
+            self.changed.emit()
+
+
+def _nearest(v, targets, thr):
+    best = None
+    for t in targets:
+        if abs(t - v) <= thr and (best is None or abs(t - v) < abs(best - v)):
+            best = t
+    return best
+
+
+def _fmt(v):
+    return str(int(v)) if float(v).is_integer() else f"{v:.1f}"
+
+
+class Ruler(QWidget):
+    """A ruler along the top ("h") or left ("v") of the canvas, in image pixels; None is the corner square.
+    Dragging from a ruler onto the image adds a guide."""
+
+    def __init__(self, view, orient):
+        super().__init__(view)
+        self.view, self.orient = view, orient
+        self._dragging = False
+        if orient is not None:
+            self.setCursor(Qt.SplitVCursor if orient == "h" else Qt.SplitHCursor)
+            self.setToolTip("Drag onto the image to add a guide")
+        self.hide()
+
+    def paintEvent(self, e):
+        t = theme.current
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor(t["panel"]))
+        p.setPen(QColor(t["border"]))
+        w, h = self.width(), self.height()
+        if self.orient is None:
+            p.drawLine(w - 1, 0, w - 1, h)
+            p.drawLine(0, h - 1, w, h - 1)
+            return
+        horiz = self.orient == "h"
+        if horiz:
+            p.drawLine(0, h - 1, w, h - 1)
+        else:
+            p.drawLine(w - 1, 0, w - 1, h)
+        v = self.view
+        o, z = v.origin(), v.zoom
+        off = o.x() if horiz else o.y()
+        length = w if horiz else h
+        step = next((s for s in RULER_STEPS if s * z >= 50), RULER_STEPS[-1])
+        sub = next((n for n in (10, 5, 2) if step % n == 0 and step * z / n >= 6), 1)
+        minor = step / sub
+        k0 = math.floor((0 - off) / z / minor)
+        k1 = math.ceil((length - off) / z / minor)
+        f = p.font()
+        f.setPixelSize(9)
+        p.setFont(f)
+        p.setPen(QColor(t["muted"]))
+        for k in range(k0, k1 + 1):
+            val = k * minor
+            at = round(off + val * z) + 0.5
+            if k % sub == 0:
+                ln = RULER - 1
+            elif sub % 2 == 0 and k % (sub // 2) == 0:
+                ln = RULER * 0.45
+            else:
+                ln = RULER * 0.25
+            if horiz:
+                p.drawLine(QPointF(at, RULER - ln), QPointF(at, RULER))
+                if k % sub == 0:
+                    p.drawText(QPointF(at + 3, 9), _fmt(val))
+            else:
+                p.drawLine(QPointF(RULER - ln, at), QPointF(RULER, at))
+                if k % sub == 0:
+                    p.save()
+                    p.translate(9, at + 3)
+                    p.rotate(-90)
+                    p.drawText(QPointF(-p.fontMetrics().horizontalAdvance(_fmt(val)) - 3, 0), _fmt(val))
+                    p.restore()
+        m = v.mouse_doc
+        if m is not None:
+            at = round(off + (m.x() if horiz else m.y()) * z) + 0.5
+            p.setPen(QPen(QColor(t["accent"]), 1))
+            if horiz:
+                p.drawLine(QPointF(at, 0), QPointF(at, RULER))
+            else:
+                p.drawLine(QPointF(0, at), QPointF(RULER, at))
+
+    def _vpos(self, e):
+        return QPointF(self.view.viewport().mapFromGlobal(e.globalPosition().toPoint()))
+
+    def mousePressEvent(self, e):
+        if self.orient is not None and e.button() == Qt.LeftButton:
+            self._dragging = self.view.begin_guide_drag(self.orient)
+
+    def mouseMoveEvent(self, e):
+        if self._dragging:
+            self.view.guide_drag_to(self._vpos(e))
+
+    def mouseReleaseEvent(self, e):
+        if self._dragging and e.button() == Qt.LeftButton:
+            self._dragging = False
+            self.view.end_guide_drag(self._vpos(e))
 
 
 class ToolOptions(QObject):
@@ -141,10 +274,13 @@ class CanvasView(QAbstractScrollArea):
     transform_state = Signal(bool)    # free transform started / ended
     text_state = Signal(bool)         # typing on the canvas started / ended
 
-    def __init__(self, doc, opts):
+    def __init__(self, doc, opts, prefs=None):
         super().__init__()
         self.doc = doc
         self.opts = opts
+        self.prefs = prefs or ViewPrefs()
+        self._snap_hits = []          # [("h", y) | ("v", x)]: what the drag in progress snapped to
+        self._bounds_cache = {}       # image cacheKey -> its content's bounds (for snapping to layers)
         self.zoom = 1.0
         self.tool = "brush"
         self._saved_tool = None
@@ -178,7 +314,11 @@ class CanvasView(QAbstractScrollArea):
         doc.selection_changed.connect(self._selection_changed)
         opts.changed.connect(self.viewport().update)
         opts.colors_changed.connect(self._text_color_from_palette)
+        doc.guides_changed.connect(self.viewport().update)
+        self.ruler_h, self.ruler_v, self.ruler_corner = Ruler(self, "h"), Ruler(self, "v"), Ruler(self, None)
+        self.prefs.changed.connect(self._prefs_changed)
         self._rebuild()
+        self._prefs_changed()
 
     # ------------------------------------------------------------ geometry
     def _rebuild(self):
@@ -269,6 +409,212 @@ class CanvasView(QAbstractScrollArea):
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self._update_bars()
+        self._place_rulers()
+
+    # ------------------------------------------------------------ rulers
+    def _prefs_changed(self):
+        m = RULER if self.prefs.rulers else 0
+        if self.viewportMargins().left() != m:
+            self.setViewportMargins(m, m, 0, 0)
+            self._update_bars()
+        self._place_rulers()
+        self.viewport().update()
+
+    def _place_rulers(self):
+        on = self.prefs.rulers
+        for r in (self.ruler_h, self.ruler_v, self.ruler_corner):
+            r.setVisible(on)
+        if not on:
+            return
+        g = self.viewport().geometry()
+        self.ruler_h.setGeometry(g.x(), g.y() - RULER, g.width(), RULER)
+        self.ruler_v.setGeometry(g.x() - RULER, g.y(), RULER, g.height())
+        self.ruler_corner.setGeometry(g.x() - RULER, g.y() - RULER, RULER, RULER)
+
+    def _update_rulers(self):
+        if self.prefs.rulers:
+            self.ruler_h.update()
+            self.ruler_v.update()
+
+    # ------------------------------------------------------------ guides
+    def _guide_hit(self, pos):
+        """Index of the guide under a view position (for dragging it with the Move tool), or None."""
+        if not self.prefs.guides or self.prefs.lock_guides:
+            return None
+        best, bd = None, 4.5
+        for i, (o, v) in enumerate(self.doc.guides):
+            vp = self.to_view(QPointF(v, v))
+            dist = abs(pos.x() - vp.x()) if o == "v" else abs(pos.y() - vp.y())
+            if dist < bd:
+                best, bd = i, dist
+        return best
+
+    def begin_guide_drag(self, orient, index=None):
+        """Start dragging a new guide out of a ruler (index None) or an existing guide."""
+        if self.drag is not None:
+            return False
+        if not self.prefs.guides:
+            self.prefs.set(guides=True)
+        pos = self.doc.guides[index][1] if index is not None else None
+        self.drag = {"kind": "guide", "orient": orient, "index": index, "pos": pos, "inside": index is not None}
+        return True
+
+    def guide_drag_to(self, pos):
+        d = self.drag
+        if d is None or d["kind"] != "guide":
+            return
+        pt = self.to_doc(pos)
+        horiz = d["orient"] == "h"
+        v = float(round(pt.y() if horiz else pt.x()))
+        self._snap_hits = []
+        if self.prefs.snap:
+            xs, ys = self._snap_targets(guides=False)
+            t = _nearest(v, ys if horiz else xs, SNAP_PX / self.zoom)
+            if t is not None:
+                v = float(t)
+                self._snap_hits = [(d["orient"], v)]
+        d["pos"] = v
+        d["inside"] = QRectF(self.viewport().rect()).contains(pos)
+        self.mouse_doc = pt
+        self.viewport().update()
+        self._update_rulers()
+
+    def end_guide_drag(self, pos):
+        d = self.drag
+        if d is None or d["kind"] != "guide":
+            return
+        self.guide_drag_to(pos)
+        self.drag = None
+        self._snap_hits = []
+        if d["inside"]:
+            if d["index"] is None:
+                self.doc.add_guide(d["orient"], d["pos"])
+            else:
+                self.doc.move_guide(d["index"], d["pos"])
+        elif d["index"] is not None:
+            self.doc.delete_guide(d["index"])       # dragged off the image (back onto a ruler)
+        self._update_cursor()
+        self.viewport().update()
+
+    def _paint_guides(self, p):
+        d = self.drag or {}
+        vw, vh = self.viewport().width(), self.viewport().height()
+        dragging = d.get("kind") == "guide"
+        moving = d.get("index") if dragging else None
+
+        def line(o, v, pen):
+            p.setPen(pen)
+            vp = self.to_view(QPointF(v, v))
+            if o == "v":
+                x = math.floor(vp.x()) + 0.5
+                p.drawLine(QPointF(x, 0), QPointF(x, vh))
+            else:
+                y = math.floor(vp.y()) + 0.5
+                p.drawLine(QPointF(0, y), QPointF(vw, y))
+        if self.prefs.guides:
+            pen = QPen(GUIDE_COLOR, 1)
+            for i, (o, v) in enumerate(self.doc.guides):
+                if i != moving:
+                    line(o, v, pen)
+        if dragging and d.get("pos") is not None and d.get("inside"):
+            line(d["orient"], d["pos"], QPen(GUIDE_COLOR, 1))
+        if self.drag is not None and self._snap_hits:
+            pen = QPen(SNAP_COLOR, 1, Qt.DashLine)
+            for o, v in self._snap_hits:
+                line(o, v, pen)
+        if dragging and d.get("pos") is not None and d.get("inside") and self.mouse_doc is not None:
+            self._label(p, self.to_view(self.mouse_doc) + QPointF(14, 14),
+                        f"{'Y' if d['orient'] == 'h' else 'X'} {_fmt(d['pos'])} px")
+
+    # ------------------------------------------------------------ snapping
+    def _layer_bounds(self, i):
+        img = self.doc.layers[i].image
+        key = img.cacheKey()
+        if key not in self._bounds_cache:
+            if len(self._bounds_cache) > 64:
+                self._bounds_cache.clear()
+            b = ops.bbox(ops.to_array(img)[..., 3] > 0)
+            self._bounds_cache[key] = QRectF(QRect(*b)) if b is not None else None
+        return self._bounds_cache[key]
+
+    def _snap_targets(self, exclude=(), guides=True):
+        """x and y positions things snap to: guides, the canvas edges and centre, other layers' edges and
+        centres (as each option allows)."""
+        p, doc = self.prefs, self.doc
+        xs, ys = [], []
+        if guides and p.guides and p.snap_guides:
+            for o, v in doc.guides:
+                (xs if o == "v" else ys).append(v)
+        if p.snap_canvas:
+            xs += [0, doc.width / 2, doc.width]
+            ys += [0, doc.height / 2, doc.height]
+        if p.snap_layers:
+            for i, l in enumerate(doc.layers):
+                if i in exclude or l.is_group or l.adjust is not None or not doc.shown(i):
+                    continue
+                r = self._layer_bounds(i)
+                if r is not None:
+                    xs += [r.left(), r.center().x(), r.right()]
+                    ys += [r.top(), r.center().y(), r.bottom()]
+        return xs, ys
+
+    def snap_point(self, pt, exclude=()):
+        """pt pulled onto a guide / edge / centre within reach (when snapping is on)."""
+        self._snap_hits = []
+        if not self.prefs.snap:
+            return pt
+        xs, ys = self._snap_targets(exclude)
+        thr = SNAP_PX / self.zoom
+        x, y = pt.x(), pt.y()
+        tx, ty = _nearest(x, xs, thr), _nearest(y, ys, thr)
+        if tx is not None:
+            x = tx
+            self._snap_hits.append(("v", tx))
+        if ty is not None:
+            y = ty
+            self._snap_hits.append(("h", ty))
+        return QPointF(x, y)
+
+    def snap_box(self, rect, exclude=(), axes="xy"):
+        """How far to shift a box being moved so its nearest edge or centre lands on something."""
+        self._snap_hits = []
+        if not self.prefs.snap or rect is None or rect.isEmpty():
+            return QPointF()
+        xs, ys = self._snap_targets(exclude)
+        thr = SNAP_PX / self.zoom
+        shift = [0.0, 0.0]
+        for ax, cands, targets, o in ((0, (rect.left(), rect.center().x(), rect.right()), xs, "v"),
+                                      (1, (rect.top(), rect.center().y(), rect.bottom()), ys, "h")):
+            if "xy"[ax] not in axes:
+                continue
+            best = None
+            for c in cands:
+                t = _nearest(c, targets, thr)
+                if t is not None and (best is None or abs(t - c) < abs(best[0] - best[1])):
+                    best = (t, c)
+            if best is not None:
+                shift[ax] = best[0] - best[1]
+                self._snap_hits.append((o, best[0]))
+        return QPointF(*shift)
+
+    def _move_box(self, d):
+        """The bounds of what a Move tool drag is moving (None: nothing to snap)."""
+        if "box" not in d:
+            doc = self.doc
+            if "group" in d:
+                box = None
+                for j in d["group"]:
+                    r = self._layer_bounds(j)
+                    if r is not None:
+                        box = r if box is None else box.united(r)
+            elif doc.selection is not None:
+                box = QRectF(doc.selection_bounds())
+            elif doc.editing_mask:
+                box = None
+            else:
+                box = self._layer_bounds(doc.active)
+            d["box"] = box
+        return d["box"]
 
     def scrollContentsBy(self, dx, dy):
         self.viewport().update()
@@ -364,8 +710,10 @@ class CanvasView(QAbstractScrollArea):
             p.restore()
         if self.pixel_grid and self.zoom >= 12:
             self._paint_grid(p, vis, o)
+        self._paint_guides(p)
         self._paint_overlays(p)
         p.end()
+        self._update_rulers()
 
     def _scaled_comp(self, z):
         """The composite smoothly scaled to the zoom (at the screen's pixel density), cached."""
@@ -590,13 +938,17 @@ class CanvasView(QAbstractScrollArea):
             self.viewport().setCursor(self._xform_cursor(QPointF(pos)))
             return
         tool = self.tool
-        if tool == "move" and not pressed and self.opts.show_controls:
+        if tool == "move" and not pressed:
             pos = QPointF(self.viewport().mapFromGlobal(QCursor.pos()))
-            hit = self._controls_hit(pos)
+            hit = self._controls_hit(pos) if self.opts.show_controls else None
             if hit is not None:
                 q = self._controls_quad()
                 self.viewport().setCursor(_rotate_cursor() if hit == "rotate" else
                                           _handle_cursor(_quad_handles(q)[hit], q))
+                return
+            g = self._guide_hit(pos)
+            if g is not None and self.text_edit is None:
+                self.viewport().setCursor(Qt.SplitVCursor if self.doc.guides[g][0] == "h" else Qt.SplitHCursor)
                 return
         if self.text_edit is not None:
             self.viewport().setCursor(Qt.IBeamCursor)
@@ -736,8 +1088,11 @@ class CanvasView(QAbstractScrollArea):
                 self._press(e)
             return True
         if et == QEvent.Leave:
-            self.mouse_doc = None
+            if not (self.drag and self.drag.get("kind") == "guide"):
+                self.mouse_doc = None
             self.viewport().update()
+        if et == QEvent.Resize:
+            self._place_rulers()
         return super().viewportEvent(e)
 
     def _press(self, e):
@@ -770,6 +1125,11 @@ class CanvasView(QAbstractScrollArea):
             self.drag = {"kind": "text_select"}
             self._text_updated(redraw=False)
             return
+        if tool == "move" and self._controls_hit(pos) is None:
+            g = self._guide_hit(pos)
+            if g is not None:
+                self.begin_guide_drag(self.doc.guides[g][0], g)
+                return
         if tool == "zoom":
             (self.zoom_out if alt else self.zoom_in)(pos)
             return
@@ -797,11 +1157,14 @@ class CanvasView(QAbstractScrollArea):
                 return
             self._begin_stroke(pt, bool(mods & Qt.ShiftModifier), alt)
         elif tool in ("rect_select", "ellipse_select", "lasso"):
+            if tool != "lasso":
+                pt = self.snap_point(pt)
             path = QPainterPath(pt) if tool == "lasso" else None
             self.drag = {"kind": "select", "start": pt, "end": pt, "path": path,
                          "mode": self._sel_mode(mods), "points": [pt]}
         elif tool == "poly_lasso":
-            self._poly_click(pt, pos, mods)
+            self._poly_click(self.snap_point(pt), pos, mods)
+            self._snap_hits = []
         elif tool == "quick_select":
             self._begin_quick(pt, mods)
         elif tool == "wand":
@@ -811,8 +1174,10 @@ class CanvasView(QAbstractScrollArea):
         elif tool == "magic_eraser":
             self._magic_erase(pt)
         elif tool == "gradient":
+            pt = self.snap_point(pt)
             self.drag = {"kind": "gradient", "start": pt, "end": pt, "base": QImage(self.doc.target)}
         elif tool in SHAPE_TOOLS:
+            pt = self.snap_point(pt)
             self.drag = {"kind": "shape", "start": pt, "end": pt, "base": QImage(self.doc.target)}
         elif tool == "move" and layer.is_group:
             self._begin_group_move(pt)
@@ -822,7 +1187,7 @@ class CanvasView(QAbstractScrollArea):
             else:
                 self._begin_move(pt)
         elif tool == "crop":
-            self.drag = {"kind": "crop", "start": self._clamp(pt)}
+            self.drag = {"kind": "crop", "start": self._clamp(self.snap_point(pt))}
             self.crop_rect = None
         elif tool == "text":
             i = self.text_layer_at(pt)
@@ -833,6 +1198,10 @@ class CanvasView(QAbstractScrollArea):
         pt = self.to_doc(pos)
         self.mouse_doc = pt
         d = self.drag
+        self._update_rulers()
+        if d is not None and d["kind"] == "guide":
+            self.guide_drag_to(pos)
+            return
         if 0 <= pt.x() < self.doc.width and 0 <= pt.y() < self.doc.height:
             c = self.comp.pixelColor(int(pt.x()), int(pt.y()))
             info = f"{int(pt.x())}, {int(pt.y())} px    RGB {c.red()}, {c.green()}, {c.blue()}"
@@ -844,7 +1213,7 @@ class CanvasView(QAbstractScrollArea):
         if d is None:
             if self.xform is not None and self.tool != "hand":
                 self.viewport().setCursor(self._xform_cursor(pos))
-            elif self.tool == "move" and self.opts.show_controls:
+            elif self.tool == "move":
                 self._update_cursor()
             elif self.tool in SIZE_TOOLS or self.tool == "clone" or self.poly is not None:
                 self.viewport().update()
@@ -871,6 +1240,8 @@ class CanvasView(QAbstractScrollArea):
         elif kind == "quick":
             self._quick_to(pt)
         elif kind == "select":
+            if self.tool != "lasso":
+                pt = self.snap_point(pt)
             d["end"] = pt
             if self.tool == "lasso":
                 d["path"].lineTo(pt)
@@ -881,20 +1252,30 @@ class CanvasView(QAbstractScrollArea):
             end = pt
             if shift:
                 end = _snap45(d["start"], pt)
+                self._snap_hits = []
+            else:
+                end = self.snap_point(pt)
             d["end"] = end
             self._preview_gradient()
         elif kind == "shape":
-            d["end"] = pt
+            d["end"] = self.snap_point(pt)
             d["shift"] = shift
             d["centre"] = bool(e.modifiers() & Qt.AltModifier)
             self._preview_shape()
         elif kind == "move":
             delta = pt - d["start"]
+            axes = "xy"
             if shift:
                 delta = QPointF(delta.x(), 0) if abs(delta.x()) >= abs(delta.y()) else QPointF(0, delta.y())
+                axes = "x" if delta.y() == 0 else "y"
+            if self.prefs.snap:
+                box = self._move_box(d)
+                if box is not None:
+                    exclude = set(d["group"]) | {self.doc.active} if "group" in d else {self.doc.active}
+                    delta += self.snap_box(box.translated(delta), exclude, axes)
             self._preview_move(QPoint(round(delta.x()), round(delta.y())))
         elif kind == "crop":
-            a, b = d["start"], self._clamp(pt)
+            a, b = d["start"], self._clamp(self.snap_point(pt))
             if shift:
                 s = max(abs(b.x() - a.x()), abs(b.y() - a.y()))
                 b = QPointF(a.x() + math.copysign(s, b.x() - a.x()), a.y() + math.copysign(s, b.y() - a.y()))
@@ -907,6 +1288,11 @@ class CanvasView(QAbstractScrollArea):
         if d is None or (e.button() not in (Qt.LeftButton, Qt.MiddleButton)):
             return
         kind = d["kind"]
+        if kind == "guide":
+            if e.button() == Qt.LeftButton:
+                self.end_guide_drag(e.position())
+            return
+        self._snap_hits = []
         if kind == "pan":
             self.drag = None
             if self._saved_tool is not None and not self._space_down():
@@ -952,6 +1338,7 @@ class CanvasView(QAbstractScrollArea):
 
     def _cancel_drag(self):
         d, self.drag = self.drag, None
+        self._snap_hits = []
         if d and d.get("kind") in ("stroke", "gradient", "shape", "move"):
             self._cancel_preview()
         self.viewport().update()
@@ -2006,9 +2393,14 @@ class CanvasView(QAbstractScrollArea):
         shift, alt, ctrl = (bool(mods & Qt.ShiftModifier), bool(mods & Qt.AltModifier),
                             bool(mods & Qt.ControlModifier))
         delta = pt - d["start"]
+        self._snap_hits = []
         if d["mode"] == "move":
+            axes = "xy"
             if shift:
                 delta = QPointF(delta.x(), 0) if abs(delta.x()) >= abs(delta.y()) else QPointF(0, delta.y())
+                axes = "x" if delta.y() == 0 else "y"
+            if self.prefs.snap:
+                delta += self.snap_box(QPolygonF(q0).boundingRect().translated(delta), {x["layer"]}, axes)
             x["quad"] = [q + delta for q in q0]
         elif d["mode"] == "rotate":
             c = sum(q0, QPointF()) / 4
@@ -2022,6 +2414,12 @@ class CanvasView(QAbstractScrollArea):
             x["quad"] = [rot.map(q) for q in q0]
         else:
             i = d["handle"]
+            if self.prefs.snap:
+                # snap where the handle itself would go, not the mouse (which grabbed it a little off-centre)
+                h0 = _quad_handles(q0)[i]
+                h = self.snap_point(h0 + delta, {x["layer"]})
+                delta = h - h0
+                pt = d["start"] + delta
             if ctrl:   # distort: a corner moves on its own; an edge moves both its corners (skew)
                 quad = list(q0)
                 for k in ((i,) if i < 4 else ((i - 4), (i - 3) % 4)):

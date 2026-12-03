@@ -129,6 +129,16 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
 - Image size (smooth or pixel-art resampling), canvas size with anchor, rotate / flip, crop to selection,
   trim transparent edges
 
+**Rulers, guides & snapping** (*View* menu)
+- **Rulers** (Ctrl+R) along the top and left of the image, in pixels, with a marker following the mouse
+- **Guides**: drag one out of a ruler onto the image, or add one at an exact position with *New Guide…*.
+  Drag a guide with the Move tool to move it, or back onto a ruler to remove it. Ctrl+; hides and shows them,
+  *Lock Guides* (Ctrl+Alt+;) keeps them in place, *Clear Guides* removes them all. Adding, moving and removing
+  guides can be undone; guides are saved in .ora files and follow crops, rotations, flips and resizes
+- **Snapping** (Ctrl+Shift+;): the Move tool, Free Transform handles, marquees, shapes, gradients, the
+  Polygonal Lasso and Crop snap to guides, the canvas edges and centre, and other layers' edges and centres
+  (choose which under *Snap To*). A dashed line shows what something snapped to
+
 Press **F1** in the app for the full list of keyboard shortcuts.
 
 ## Run from source
@@ -182,6 +192,7 @@ existing installs take the full installer instead.
 .\.venv\Scripts\python tests\clipping_test.py      # clipping masks
 .\.venv\Scripts\python tests\fill_test.py          # content-aware fill
 .\.venv\Scripts\python tests\recovery_test.py      # crash recovery (crashes a real Easel process)
+.\.venv\Scripts\python tests\guides_test.py        # rulers, guides and snapping
 .\.venv\Scripts\python tests\updater_test.py       # update checks and downloads, against a local fake GitHub
 .\.venv\Scripts\python tests\update_apply_test.py  # the real update helper on a copy of dist\EaselApp
 ```

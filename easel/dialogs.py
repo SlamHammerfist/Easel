@@ -5,7 +5,7 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QGridLayout,
-    QHBoxLayout, QLabel, QPushButton, QSlider, QSpinBox, QToolButton, QVBoxLayout, QWidget,
+    QHBoxLayout, QLabel, QPushButton, QRadioButton, QSlider, QSpinBox, QToolButton, QVBoxLayout, QWidget,
 )
 
 PRESETS = [
@@ -167,6 +167,46 @@ class CanvasSizeDialog(QDialog):
     def values(self):
         i = self.anchor.checkedId()
         return self.w.value(), self.h.value(), (i % 3) / 2, (i // 3) / 2, self.fill.currentData()
+
+
+class NewGuideDialog(QDialog):
+    """View > New Guide: a horizontal or vertical guide at an exact position."""
+
+    def __init__(self, parent, w, h, orient="v"):
+        super().__init__(parent)
+        self.setWindowTitle("New Guide")
+        self._size = (w, h)
+        form = QFormLayout()
+        row = QHBoxLayout()
+        self.orient = QButtonGroup(self)
+        for i, label in enumerate(("&Vertical", "&Horizontal")):
+            b = QRadioButton(label)
+            self.orient.addButton(b, i)
+            row.addWidget(b)
+        self.orient.setExclusive(True)
+        self.orient.button(0 if orient == "v" else 1).setChecked(True)
+        ow = QWidget()
+        ow.setLayout(row)
+        row.setContentsMargins(0, 0, 0, 0)
+        form.addRow("Orientation:", ow)
+        self.pos = _spin(-30000, 60000, (w if orient == "v" else h) // 2, " px")
+        form.addRow("Position:", self.pos)
+        self.hint = QLabel()
+        self.hint.setObjectName("mutedLabel")
+        form.addRow("", self.hint)
+        self.orient.idToggled.connect(self._orient)
+        self._orient()
+        lay = QVBoxLayout(self)
+        lay.addLayout(form)
+        lay.addWidget(_buttons(self))
+
+    def _orient(self, *a):
+        w, h = self._size
+        self.hint.setText(f"From the left edge (the image is {w} px wide)" if self.orient.checkedId() == 0
+                          else f"From the top edge (the image is {h} px tall)")
+
+    def values(self):
+        return ("v" if self.orient.checkedId() == 0 else "h"), self.pos.value()
 
 
 class AdjustDialog(QDialog):

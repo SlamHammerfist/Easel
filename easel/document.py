@@ -143,6 +143,7 @@ class Document(QObject):
     history_changed = Signal()
     size_changed = Signal()
     dirty_changed = Signal(bool)
+    guides_changed = Signal()
 
     def __init__(self, width, height, background="#ffffff"):
         super().__init__()
@@ -151,6 +152,7 @@ class Document(QObject):
         self.layers = [bg]
         self.active = 0
         self.selection = None          # QPainterPath in document pixels, or None
+        self.guides = []               # [("h", y) | ("v", x)]: horizontal / vertical guide lines, in pixels
         self._mask_cache = None
         self.path = None               # file it was opened from / saved to
         self.export_path = None
@@ -248,7 +250,8 @@ class Document(QObject):
     # ------------------------------------------------------------ history
     def _state(self):
         return {"w": self.width, "h": self.height, "layers": [l.copy() for l in self.layers],
-                "active": self.active, "sel": QPainterPath(self.selection) if self.selection is not None else None}
+                "active": self.active, "sel": QPainterPath(self.selection) if self.selection is not None else None,
+                "guides": list(self.guides)}
 
     def _restore(self, s):
         resized = (s["w"], s["h"]) != (self.width, self.height)
@@ -256,7 +259,9 @@ class Document(QObject):
         self.layers = [l.copy() for l in s["layers"]]
         self.active = min(s["active"], len(self.layers) - 1)
         self.selection = QPainterPath(s["sel"]) if s["sel"] is not None else None
+        self.guides = list(s.get("guides", []))
         self._mask_cache = None
+        self.guides_changed.emit()
         if resized:
             self.size_changed.emit()
         self.layers_changed.emit()
@@ -1009,6 +1014,9 @@ class Document(QObject):
         if self.selection is not None:
             self.selection = sel_fn(self.selection) if sel_fn else None
             self._mask_cache = None
+        if matrix is not None and self.guides:
+            self.guides = [_map_guide(g, matrix) for g in self.guides]
+            self.guides_changed.emit()
         self.size_changed.emit()
         self.layers_changed.emit()
         self.selection_changed.emit()
@@ -1078,6 +1086,31 @@ class Document(QObject):
             return out
         self._transform_all(label, rect.width(), rect.height(), fn, lambda p: None,
                             matrix=QTransform.fromTranslate(-rect.x(), -rect.y()))
+
+    # ------------------------------------------------------------ guides
+    def add_guide(self, orient, pos, label="New Guide"):
+        self.checkpoint(label)
+        self.guides.append((orient, float(pos)))
+        self.guides_changed.emit()
+
+    def move_guide(self, i, pos):
+        o, old = self.guides[i]
+        if old == pos:
+            return
+        self.checkpoint("Move Guide")
+        self.guides[i] = (o, float(pos))
+        self.guides_changed.emit()
+
+    def delete_guide(self, i):
+        self.checkpoint("Delete Guide")
+        del self.guides[i]
+        self.guides_changed.emit()
+
+    def clear_guides(self):
+        if self.guides:
+            self.checkpoint("Clear Guides")
+            self.guides = []
+            self.guides_changed.emit()
 
     # ------------------------------------------------------------ layer transforms
     def transform_layer(self, transform, label="Transform", smooth=True):
@@ -1292,6 +1325,16 @@ class Document(QObject):
                 r = QRect(*b)
                 total = r if total is None else total.united(r)
         return total
+
+
+def _map_guide(g, m):
+    """A guide carried through a whole-image change (crop, canvas size, image size, rotate, flip)."""
+    o, v = g
+    a = m.map(QPointF(v, 0) if o == "v" else QPointF(0, v))
+    b = m.map(QPointF(v, 1) if o == "v" else QPointF(1, v))
+    if abs(a.x() - b.x()) < 1e-6:
+        return ("v", round(a.x(), 4))
+    return ("h", round(a.y(), 4))
 
 
 def _rect_path(rect):

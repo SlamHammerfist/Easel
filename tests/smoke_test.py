@@ -23,6 +23,7 @@ sys.excepthook = lambda *a: (ERRORS.append(a), sys.__excepthook__(*a))
 win = MainWindow()
 win.resize(1400, 900)
 win.settings.setValue("auto_update", False)  # no network in tests
+win.view_prefs.set(snap=False)                 # these drags check exact positions
 win.show()
 app.processEvents()
 
