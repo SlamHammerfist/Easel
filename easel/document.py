@@ -157,6 +157,7 @@ class Document(QObject):
         self.undo_stack = []           # [(label, state)]
         self.redo_stack = []
         self.base_label = "Open" if background is None else "New"
+        self.name_hint = None          # shown instead of "Untitled" when there's no path (a recovered image)
         self._dirty = False
         self.save_point = 0
 
@@ -242,7 +243,7 @@ class Document(QObject):
 
     def title(self):
         import os
-        return os.path.basename(self.path) if self.path else "Untitled"
+        return os.path.basename(self.path) if self.path else (self.name_hint or "Untitled")
 
     # ------------------------------------------------------------ history
     def _state(self):

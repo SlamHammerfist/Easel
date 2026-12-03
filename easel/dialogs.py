@@ -805,6 +805,85 @@ class ColorRangeDialog(QDialog):
         return self._weights(self.arr) >= 0.5, self.mode.currentData()
 
 
+class RecoveryDialog(QDialog):
+    """Offer back the unsaved images an earlier Easel left behind. choice: "restore", "discard" or None
+    (decide later); selected(): the entries ticked."""
+
+    def __init__(self, parent, entries, crashed=True):
+        super().__init__(parent)
+        import time as _time
+        import zipfile
+        from PySide6.QtGui import QIcon, QImage, QPixmap
+        from PySide6.QtWidgets import QListWidget, QListWidgetItem
+        self.setWindowTitle("Recover Unsaved Images")
+        self.entries = entries
+        self.choice = None
+        lay = QVBoxLayout(self)
+        n = len(entries)
+        head = QLabel(("<b style='font-size:14px'>Easel didn't close properly last time</b><br>"
+                       if crashed else "<b style='font-size:14px'>Unsaved images from an earlier session</b><br>") +
+                      ("This image had unsaved changes. Easel kept a copy:" if n == 1 else
+                       f"These {n} images had unsaved changes. Easel kept a copy of each:"))
+        head.setWordWrap(True)
+        lay.addWidget(head)
+        self.list = QListWidget()
+        self.list.setIconSize(QSize(64, 64))
+        self.list.setSpacing(2)
+        for e in entries:
+            when = _time.strftime("%d %b %Y, %H:%M", _time.localtime(e.get("saved", 0))).lstrip("0")
+            where = e.get("path") or "Never saved"
+            layers = e.get("layers", 1)
+            text = (f"{e.get('title') or 'Untitled'}\n{where}\n"
+                    f"{e.get('width', '?')} × {e.get('height', '?')} px · {layers} layer{'s' if layers != 1 else ''}"
+                    f" · copy from {when}")
+            it = QListWidgetItem(text)
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Checked)
+            try:
+                with zipfile.ZipFile(e["ora"]) as z:
+                    img = QImage.fromData(z.read("Thumbnails/thumbnail.png"))
+                if not img.isNull():
+                    it.setIcon(QIcon(QPixmap.fromImage(img)))
+            except Exception:
+                pass
+            it.setToolTip(where)
+            self.list.addItem(it)
+        lay.addWidget(self.list)
+        note = QLabel("Restored images open as unsaved changes; save them to keep them. Their undo history "
+                      "isn't kept.")
+        note.setWordWrap(True)
+        lay.addWidget(note)
+        row = QHBoxLayout()
+        self.discard_btn = QPushButton("Delete Copies…")
+        self.discard_btn.setToolTip("Delete the ticked copies. This can't be undone.")
+        self.discard_btn.clicked.connect(lambda: self._done("discard"))
+        later = QPushButton("Decide Later")
+        later.setToolTip("Keep the copies: File > Recover Unsaved Images opens this again")
+        later.clicked.connect(self.reject)
+        self.restore_btn = QPushButton("Restore")
+        self.restore_btn.setDefault(True)
+        self.restore_btn.clicked.connect(lambda: self._done("restore"))
+        row.addWidget(self.discard_btn)
+        row.addStretch(1)
+        row.addWidget(later)
+        row.addWidget(self.restore_btn)
+        lay.addLayout(row)
+        self.list.itemChanged.connect(self._ticks)
+        self.resize(560, min(520, 210 + 78 * n))
+
+    def _ticks(self):
+        any_ = bool(self.selected())
+        self.restore_btn.setEnabled(any_)
+        self.discard_btn.setEnabled(any_)
+
+    def _done(self, choice):
+        self.choice = choice
+        self.accept()
+
+    def selected(self):
+        return [e for i, e in enumerate(self.entries) if self.list.item(i).checkState() == Qt.Checked]
+
+
 class ContentAwareFillDialog(QDialog):
     """Edit > Content-Aware Fill: where the texture comes from and where the result goes."""
 

@@ -26,6 +26,7 @@ from .retouch import STRENGTH_TOOLS
 from . import fx as fxlib
 from .adjustments import ADJUSTMENTS, INSTANT
 from . import adjustments as adjlib
+from . import recovery as reclib
 from . import shapes as shapelib
 from .chrome import FloatPanel, ToolGroupButton, icon_file
 from .document import Document, mask_to_path, new_image, rect_path
@@ -198,6 +199,15 @@ class MainWindow(QMainWindow):
         self._update_timer.setInterval(int(os.environ.get("EASEL_UPDATE_PERIOD_SECS", str(6 * 3600))) * 1000)
         self._update_timer.timeout.connect(self._auto_update_check)
         self._update_timer.start()
+        # crash recovery: copies of unsaved work every few minutes (see recovery.py)
+        self.recovery = reclib.Session()
+        self.recovery.written.connect(self._autosave_written)
+        self.autosave_secs = float(os.environ.get("EASEL_AUTOSAVE_SECS", "120"))
+        self._autosave_timer = QTimer(self)
+        self._autosave_timer.setInterval(int(float(os.environ.get("EASEL_AUTOSAVE_CHECK_SECS", "15")) * 1000))
+        self._autosave_timer.timeout.connect(self._autosave_tick)
+        self._autosave_timer.start()
+        QTimer.singleShot(600, self._offer_recovery)
 
     # ------------------------------------------------------------ helpers
     @property
@@ -445,6 +455,14 @@ class MainWindow(QMainWindow):
         f.addAction(self.act_open_layers)
         f.addSeparator()
         f.addActions([self.act_save, self.act_save_as, self.act_export])
+        f.addSeparator()
+        self.act_autosave = f.addAction("Save Recovery Copies Automatically")
+        self.act_autosave.setCheckable(True)
+        self.act_autosave.setChecked(self.settings.value("autosave", True, bool))
+        self.act_autosave.setToolTip("Every couple of minutes, keep a copy of images with unsaved changes, "
+                                     "so they can be restored if Easel or Windows crashes")
+        self.act_autosave.toggled.connect(self._set_autosave)
+        self.act_recover = f.addAction("Recover &Unsaved Images…", lambda: self._offer_recovery(manual=True))
         f.addSeparator()
         f.addActions([self.act_close, self.act_close_all])
         f.addSeparator()
@@ -1110,6 +1128,10 @@ class MainWindow(QMainWindow):
         doc.dirty_changed.connect(lambda d, v=v: self._update_tab_title(v))
         doc.notice.connect(lambda msg, v=v: v is self.view and self.hint(msg))
         doc.history_changed.connect(self._update_actions)
+        doc.recovery_key = reclib.new_key()
+        doc.autosave_due = None                 # when its oldest change not yet in a recovery copy was made
+        doc.history_changed.connect(lambda doc=doc: self._autosave_mark(doc))
+        doc.dirty_changed.connect(lambda on, doc=doc: on or self._autosave_clean(doc))
         doc.selection_changed.connect(self._update_actions)
         doc.layers_changed.connect(self._update_actions)
         doc.size_changed.connect(self._update_status)
@@ -1458,6 +1480,7 @@ class MainWindow(QMainWindow):
             v.commit_text()
         if not self._confirm_close(v):
             return False
+        self.recovery.drop(v.doc.recovery_key)       # saved or discarded: nothing to recover
         self.tabs.removeTab(i)
         v.deleteLater()
         if self.tabs.count() == 0:
@@ -1473,13 +1496,115 @@ class MainWindow(QMainWindow):
     def closeEvent(self, e):
         if self._updating:  # unsaved work was already saved or discarded before the update started
             self.settings.setValue("geometry", self.saveGeometry())
+            self.recovery.close()
             e.accept()
             return
         if not self.close_all():
             e.ignore()
             return
         self.settings.setValue("geometry", self.saveGeometry())
+        self.recovery.close()                         # closed properly: nothing to recover next time
         e.accept()
+
+    # ------------------------------------------------------------ crash recovery
+    def _autosave_on(self):
+        return self.act_autosave.isChecked()
+
+    def _set_autosave(self, on):
+        self.settings.setValue("autosave", on)
+        if on:
+            for v in self._views():
+                self._autosave_mark(v.doc)
+        else:
+            for v in self._views():
+                self.recovery.drop(v.doc.recovery_key)
+                v.doc.autosave_due = None
+            self.hint("Recovery copies are off: unsaved work will be lost if Easel crashes.")
+
+    def _views(self):
+        return [self.tabs.widget(i) for i in range(self.tabs.count())]
+
+    def _autosave_mark(self, doc):
+        if doc.dirty and doc.autosave_due is None:
+            doc.autosave_due = time.monotonic()
+
+    def _autosave_clean(self, doc):
+        """Saved (or undone back to the saved state): its recovery copy isn't needed."""
+        doc.autosave_due = None
+        self.recovery.drop(doc.recovery_key)
+
+    def _autosave_meta(self, doc):
+        return dict(title=doc.title(), path=doc.path)
+
+    def _autosave_tick(self, force=False):
+        """Write a recovery copy of one image whose changes are old enough, unless something is mid-way
+        (a brush stroke, text being typed). Runs every few seconds; one image at a time."""
+        if not self._autosave_on() or self.recovery.busy:
+            return
+        now = time.monotonic()
+        for v in self._views():
+            doc = v.doc
+            if not doc.dirty or doc.autosave_due is None:
+                continue
+            if not force and now - doc.autosave_due < self.autosave_secs:
+                continue
+            if v.drag is not None or v.text_edit is not None:
+                continue                              # wait for the stroke or the text to be finished
+            if self.recovery.write(doc.recovery_key, doc, self._autosave_meta(doc)):
+                doc.autosave_due = None
+            return
+
+    def _autosave_written(self, key, ok):
+        if ok:
+            return
+        for v in self._views():                       # try again later
+            if v.doc.recovery_key == key and v.doc.dirty and v.doc.autosave_due is None:
+                v.doc.autosave_due = time.monotonic()
+
+    def _offer_recovery(self, manual=False):
+        """Offer back what an Easel that didn't close properly left behind."""
+        entries = reclib.orphaned(exclude=self.recovery.dir)
+        if not entries:
+            if manual:
+                self.hint("There are no unsaved images to recover.")
+            return
+        dd = dlg.RecoveryDialog(self, entries, crashed=not manual)
+        dd.exec()
+        chosen = dd.selected()
+        if dd.choice == "discard" and chosen:
+            n = len(chosen)
+            r = QMessageBox.question(self, APP_NAME,
+                                     f"Delete the recovered {'copy' if n == 1 else f'copies of {n} images'}? "
+                                     "This can't be undone.",
+                                     QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel)
+            if r == QMessageBox.Yes:
+                for e in chosen:
+                    reclib.discard(e)
+                self.hint(f"Deleted {n} recovered {'copy' if n == 1 else 'copies'}.")
+            return
+        if dd.choice != "restore":
+            return
+        restored = 0
+        for e in chosen:
+            try:
+                doc = fileio.load_ora(e["ora"])
+            except Exception as ex:
+                log(f"Couldn't restore {e.get('ora')}: {ex}")
+                QMessageBox.warning(self, APP_NAME, f"Couldn't restore {e.get('title') or 'an image'}.\n\n{ex}")
+                continue
+            doc.path = e.get("path") or None
+            doc.name_hint = None if doc.path else (e.get("title") or None)
+            doc.base_label = "Recovered"
+            doc.save_point = -1                       # unsaved until it's saved somewhere
+            doc.set_dirty(True)
+            self.add_document(doc)
+            # it now belongs to this session: copy it here first, then let the old copy go
+            if self.recovery.write_now(doc.recovery_key, doc, self._autosave_meta(doc)):
+                reclib.discard(e)
+            restored += 1
+        if restored:
+            self.hint(f"Restored {restored} image{'s' if restored != 1 else ''}. Save to keep "
+                      f"{'it' if restored == 1 else 'them'}.")
 
     # recent files
     def _recent(self):

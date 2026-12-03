@@ -38,6 +38,10 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
 - Opens PNG, JPEG, WebP, BMP, GIF, TIFF, ICO and OpenRaster (.ora); drop files on the window to open them
 - **Save** keeps layers in OpenRaster (.ora), which GIMP, Krita and MyPaint also open; **Export As** writes
   PNG, JPEG / WebP (with quality), BMP, TIFF, GIF or ICO
+- **Crash recovery**: every couple of minutes Easel keeps a copy of each image with unsaved changes (written
+  in the background, never over your own file). If Easel or Windows crashes, the next start offers them back,
+  with all their layers; *File → Recover Unsaved Images…* opens the list again later. Saving or closing an
+  image deletes its copy. Turn it off under *File → Save Recovery Copies Automatically*
 - New image presets (HD, 4K, A4/Letter @ 300 dpi, social sizes…), new from clipboard, open as layers
 - History panel: click any step to go back to it
 
@@ -177,6 +181,7 @@ existing installs take the full installer instead.
 .\.venv\Scripts\python tests\groups_test.py        # layer groups
 .\.venv\Scripts\python tests\clipping_test.py      # clipping masks
 .\.venv\Scripts\python tests\fill_test.py          # content-aware fill
+.\.venv\Scripts\python tests\recovery_test.py      # crash recovery (crashes a real Easel process)
 .\.venv\Scripts\python tests\updater_test.py       # update checks and downloads, against a local fake GitHub
 .\.venv\Scripts\python tests\update_apply_test.py  # the real update helper on a copy of dist\EaselApp
 ```
