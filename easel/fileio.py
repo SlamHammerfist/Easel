@@ -74,6 +74,7 @@ TEXT_ATTR = f"{{{EASEL_NS}}}text"     # a text layer's settings as JSON (other p
 FX_ATTR = f"{{{EASEL_NS}}}effects"   # the layer style as JSON (other programs show the layer without it)
 ADJ_ATTR = f"{{{EASEL_NS}}}adjustment"  # an adjustment layer's kind and settings (elsewhere: an empty layer)
 COLLAPSED_ATTR = f"{{{EASEL_NS}}}collapsed"  # a group folded away in the Layers panel
+CLIP_ATTR = f"{{{EASEL_NS}}}clip"     # clipping mask (other programs show the layer unclipped)
 
 def _png_bytes(img):
     ba = QByteArray()
@@ -100,6 +101,8 @@ def save_ora(doc, path):
                          "isolation": "auto" if l.blend == PASS else "isolate"}
                 if l.collapsed:
                     attrs[COLLAPSED_ATTR] = "true"
+                if l.clip:
+                    attrs[CLIP_ATTR] = "true"
                 parents[l.uid] = ET.SubElement(stack, "stack", attrs)
                 continue
             src = f"data/layer{i}.png"
@@ -121,6 +124,8 @@ def save_ora(doc, path):
                 attrs[FX_ATTR] = fxlib.to_json(l.effects)
             if l.adjust is not None:
                 attrs[ADJ_ATTR] = adjlib.to_json(l.adjust)
+            if l.clip:
+                attrs[CLIP_ATTR] = "true"
             ET.SubElement(stack, "layer", attrs)
         z.writestr("stack.xml", ET.tostring(root, encoding="utf-8", xml_declaration=True))
         merged = doc.flattened()
@@ -150,6 +155,7 @@ def load_ora(path):
                     else:
                         g.blend = ORA_BLEND.get(mode, "normal")
                     g.collapsed = el.get(COLLAPSED_ATTR) == "true"
+                    g.clip = el.get(CLIP_ATTR) == "true"
                     layers.append(g)
                     walk(el, g.uid)
                 elif el.tag == "layer":
@@ -165,6 +171,7 @@ def load_ora(path):
                     layer = Layer(el.get("name") or "Layer", canvas, vis, max(0.0, min(1.0, op)),
                                   ORA_BLEND.get(el.get("composite-op", "svg:src-over"), "normal"),
                                   el.get("alpha-preserve") == "true", parent=parent)
+                    layer.clip = el.get(CLIP_ATTR) == "true"
                     msrc = el.get(MASK_ATTR)
                     if msrc and msrc in z.namelist():
                         m = QImage()

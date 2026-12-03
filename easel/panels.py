@@ -252,12 +252,20 @@ class LayerDelegate(QStyledItemDelegate):
             for k in range(depth):
                 x = r.left() + 32 + k * INDENT + 5
                 p.drawLine(QPointF(x, r.top() + 2), QPointF(x, r.bottom() - 2))
+        clipped = doc.clip_base(li) is not None
+        if clipped:
+            ax = r.left() + 32 + depth * INDENT + 4
+            p.setPen(QPen(QColor(t["icon"]), 1.5))
+            p.setBrush(Qt.NoBrush)
+            cy = r.center().y()
+            p.drawPolyline([QPointF(ax, cy - 6), QPointF(ax, cy + 4), QPointF(ax + 8, cy + 4)])
+            p.drawPolyline([QPointF(ax + 5, cy + 1), QPointF(ax + 8, cy + 4), QPointF(ax + 5, cy + 7)])
         if layer.is_group:
-            self._paint_group(p, option, r, li, layer, depth, t)
+            self._paint_group(p, option, r, li, layer, depth + (1 if clipped else 0), t)
             p.restore()
             return
         # thumbnails: pixels, then the mask if there is one; the one being edited gets an accent frame
-        th, mth = thumb_rects(option.rect, layer.mask is not None, depth)
+        th, mth = thumb_rects(option.rect, layer.mask is not None, depth + (1 if clipped else 0))
         img = layer.image
         scale = min(th.width() / img.width(), th.height() / img.height())
         tw, thh = img.width() * scale, img.height() * scale
@@ -306,6 +314,7 @@ class LayerDelegate(QStyledItemDelegate):
         f = p.font()
         f.setPointSizeF(9.5)
         f.setBold(li == doc.active)
+        f.setUnderline(doc.is_clip_base(li))    # the base of a clipping mask, as in Photoshop
         p.setFont(f)
         p.setPen(QColor(t["checked_fg"] if li == doc.active else t["text"]))
         name_r = QRectF(tx, r.top() + 5, r.right() - tx - 24, 20)
@@ -326,6 +335,7 @@ class LayerDelegate(QStyledItemDelegate):
             details.append("mask off")
         if details:
             f.setBold(False)
+            f.setUnderline(False)
             f.setPointSizeF(8.5)
             p.setFont(f)
             p.setPen(QColor(t["muted"]))
@@ -358,6 +368,7 @@ class LayerDelegate(QStyledItemDelegate):
         f = p.font()
         f.setPointSizeF(9.5)
         f.setBold(li == doc.active)
+        f.setUnderline(doc.is_clip_base(li))
         p.setFont(f)
         p.setPen(QColor(t["checked_fg"] if li == doc.active else t["text"]))
         name_r = QRectF(tx, r.top() + 5, r.right() - tx - 8, 20)
@@ -370,6 +381,7 @@ class LayerDelegate(QStyledItemDelegate):
         if layer.opacity < 0.999:
             details.append(f"{round(layer.opacity * 100)}%")
         f.setBold(False)
+        f.setUnderline(False)
         f.setPointSizeF(8.5)
         p.setFont(f)
         p.setPen(QColor(t["muted"]))
@@ -380,6 +392,7 @@ class LayerDelegate(QStyledItemDelegate):
 class LayerList(QListWidget):
     reordered = Signal(int, int, str)   # layer index, next to which layer index, "above" / "below" / "into"
     arrow_clicked = Signal(int)         # a group's fold / unfold arrow
+    clip_clicked = Signal(int)          # Alt+click: clip the layer to the one below, or release it
     eye_clicked = Signal(int)
     thumb_clicked = Signal(int, bool, bool)   # layer index, mask thumbnail?, Shift held
     text_thumb_double_clicked = Signal(int)
@@ -399,13 +412,19 @@ class LayerList(QListWidget):
         return getattr(self.parent(), "doc", None)
 
     def _depth(self, li):
+        """How far a row is stepped in: one step per group, and one more when it's clipped."""
         doc = self._doc()
-        return doc.depth(li) if doc is not None and li < len(doc.layers) else 0
+        if doc is None or li >= len(doc.layers):
+            return 0
+        return doc.depth(li) + (1 if doc.clip_base(li) is not None else 0)
 
     def mousePressEvent(self, e):
         item = self.itemAt(e.position().toPoint())
         if item is not None and e.position().x() < 34 and e.button() == Qt.LeftButton:
             self.eye_clicked.emit(item.data(Qt.UserRole))
+            return
+        if item is not None and e.button() == Qt.LeftButton and e.modifiers() & Qt.AltModifier:
+            self.clip_clicked.emit(item.data(Qt.UserRole))
             return
         if item is not None and e.button() == Qt.LeftButton:
             doc = self._doc()
@@ -526,6 +545,7 @@ class LayersPanel(QWidget):
             lambda i: hasattr(self.window(), "layer_style") and self.window().layer_style(index=i))
         self.list.reordered.connect(lambda a, b, where: self.doc and (self._settle(), self.doc.place(a, b, where)))
         self.list.arrow_clicked.connect(lambda i: self.doc and self.doc.set_collapsed(i, not self.doc.layers[i].collapsed))
+        self.list.clip_clicked.connect(lambda i: hasattr(self.window(), "toggle_clip") and self.window().toggle_clip(i))
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._context)
         lay.addWidget(self.list, 1)
@@ -721,7 +741,7 @@ class LayersPanel(QWidget):
         win = self.window()
         m = QMenu(self)
         for name in ("act_new_layer", "act_dup_layer", "act_rename_layer", "act_delete_layer", None,
-                     "act_new_group", "act_group", "act_ungroup", None,
+                     "act_new_group", "act_group", "act_ungroup", "act_clip", None,
                      "act_merge_down", "act_merge_visible", "act_flatten", None, "act_layer_from_sel",
                      "act_lock_layer", None, "act_edit_text", "act_rasterize_text", "act_layer_style",
                      "act_clear_style", None, "act_mask_reveal", "act_mask_hide", "act_mask_edit",

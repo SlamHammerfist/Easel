@@ -32,6 +32,7 @@ ORA_BLEND = {o: k for k, _, _, o in BLEND_MODES}
 
 HISTORY_LIMIT = 60
 PASS = "pass"         # a group's default blend: its layers blend straight into what's below, as if ungrouped
+PASS_AS = {PASS: "normal"}   # a pass-through group that has to be drawn on its own blends normally
 _uids = itertools.count(1)
 
 
@@ -49,11 +50,12 @@ def new_mask(w, h, reveal=True):
 class Layer:
     def __init__(self, name, image, visible=True, opacity=1.0, blend="normal", locked=False,
                  mask=None, mask_enabled=True, edit_mask=False, text=None, effects=None, adjust=None,
-                 is_group=False, parent=None, uid=None, collapsed=False):
+                 is_group=False, parent=None, uid=None, collapsed=False, clip=False):
         self.uid = uid if uid is not None else next(_uids)   # stays the same through undo, so groups can point at it
         self.parent = parent              # uid of the group this layer is in, or None at the top level
         self.is_group = is_group          # a group: its layers are the ones directly below it whose parent it is
         self.collapsed = collapsed        # a group's layers are folded away in the Layers panel
+        self.clip = clip                  # clipping mask: shown only where its base (the layer below) has pixels
         self.name = name
         self.image = image
         self.visible = visible
@@ -74,7 +76,8 @@ class Layer:
         l = Layer(self.name, QImage(self.image), self.visible, self.opacity, self.blend, self.locked,
                      QImage(self.mask) if self.mask is not None else None, self.mask_enabled, self.edit_mask,
                      textlib.copy_info(self.text), fxlib.copy_effects(self.effects),
-                     adjlib.copy_adjust(self.adjust), self.is_group, self.parent, self.uid, self.collapsed)
+                     adjlib.copy_adjust(self.adjust), self.is_group, self.parent, self.uid, self.collapsed,
+                     self.clip)
         l._fx_cache = self._fx_cache      # still valid while the pixels, mask and style match its key
         l._adj_cache = self._adj_cache
         return l
@@ -91,7 +94,8 @@ class Layer:
     def state_key(self):
         """Everything about the layer that changes how the image looks."""
         m = self.mask
-        return (self.uid, self.parent, self.is_group, self.image.cacheKey(), m.cacheKey() if m is not None else None,
+        return (self.uid, self.parent, self.is_group, self.clip, self.image.cacheKey(),
+                m.cacheKey() if m is not None else None,
                 self.mask_enabled, self.visible, self.opacity, self.blend,
                 fxlib.to_json(self.effects) if self.effects else None,
                 adjlib.to_json(self.adjust) if self.adjust else None)
@@ -342,57 +346,117 @@ class Document(QObject):
         return target
 
     def _draw_items(self, indices, target, ctx):
-        """Draw layers (and groups) `indices`, bottom first, onto `target`."""
-        rect, override = ctx["rect"], ctx["override"]
-        for i in indices:
+        """Draw layers (and groups) `indices` (siblings, bottom first) onto `target`. A layer with clipped
+        layers above it is drawn together with them first: they show only where it has pixels."""
+        k = 0
+        while k < len(indices):
+            i = indices[k]
             l = self.layers[i]
+            run = []
+            if not l.clip and l.adjust is None:          # a base: collect the clipped layers right above it
+                m = k + 1
+                while m < len(indices) and self.layers[indices[m]].clip:
+                    run.append(indices[m])
+                    m += 1
+            k += 1 + len(run)
             if ctx["skip_hidden"] and not l.visible:
+                continue                                 # hiding the base hides what's clipped to it
+            if ctx["skip_hidden"]:
+                run = [j for j in run if self.layers[j].visible]
+            if not run:
+                self._draw_one(i, target, ctx)
                 continue
-            if l.is_group:
-                kids = self.children(i)
-                if l.blend == PASS and l.opacity >= 1:
-                    self._draw_items(kids, target, ctx)        # pass through: as if the layers weren't grouped
-                elif kids:
-                    buf = new_image(self.width, self.height)     # isolated: the group is made on its own first
-                    self._draw_items(kids, buf, dict(ctx, keys={}))
-                    p = QPainter(target)
-                    p.setCompositionMode(BLEND_QT.get(l.blend, QPainter.CompositionMode_SourceOver))
-                    p.setOpacity(l.opacity)
-                    p.drawImage(rect.topLeft(), buf, rect)
-                    p.end()
-                continue
-            img, mask = l.image, l.active_mask()
-            ov = override.get(i) if override else None
-            if isinstance(ov, tuple):           # (pixels, mask) previewed together, e.g. moving a masked layer
-                img, mask = ov[0], (ov[1] if l.mask_enabled else None)
-            elif ov is not None:                # the preview replaces whatever is being edited
-                if l.editing_mask:
-                    mask = ov if l.mask_enabled else None
-                else:
-                    img = ov
+            inner = dict(ctx, keys={})
+            buf = new_image(self.width, self.height)
+            shape = self._draw_one(i, buf, inner, base=True)
+            for j in run:
+                self._draw_one(j, buf, inner, shape=shape)
+            p = QPainter(target)
+            p.setCompositionMode(BLEND_QT.get(l.blend, QPainter.CompositionMode_SourceOver))
+            p.setOpacity(l.opacity)
+            p.drawImage(ctx["rect"].topLeft(), buf, ctx["rect"])
+            p.end()
+
+    def _layer_inputs(self, i, ctx):
+        """(pixels, mask, preview override) for layer i, with any live preview in place."""
+        l = self.layers[i]
+        img, mask = l.image, l.active_mask()
+        override = ctx["override"]
+        ov = override.get(i) if override else None
+        if isinstance(ov, tuple):           # (pixels, mask) previewed together, e.g. moving a masked layer
+            img, mask = ov[0], (ov[1] if l.mask_enabled else None)
+        elif ov is not None:                # the preview replaces whatever is being edited
+            if l.editing_mask:
+                mask = ov if l.mask_enabled else None
+            else:
+                img = ov
+        return img, mask, ov
+
+    def _draw_one(self, i, target, ctx, shape=None, base=False):
+        """Draw item i onto `target`. `shape` (a rect-sized image): clip it to that image's alpha. `base`:
+        draw it at full strength (its opacity and blend mode are applied to its clipping group later) and
+        return the shape its clipped layers are limited to."""
+        rect = ctx["rect"]
+        l = self.layers[i]
+        if l.is_group:
+            kids = self.children(i)
+            if shape is None and not base and l.blend == PASS and l.opacity >= 1:
+                self._draw_items(kids, target, ctx)        # pass through: as if the layers weren't grouped
+                return None
+            buf = new_image(self.width, self.height)        # isolated: the group is made on its own first
+            self._draw_items(kids, buf, dict(ctx, keys={}))
+            piece = buf.copy(rect)
+            outline = piece
+        else:
+            img, mask, ov = self._layer_inputs(i, ctx)
             if img is None:
-                continue
+                return None
             if l.adjust is not None:
                 self._apply_adjustment(l, mask, rect, target)
                 keys = ctx["keys"]
                 if i in keys and i < ctx["first_ov"] and rect == self.rect:
                     l._adj_cache = (keys[i], target.copy())
-                continue
-            p = QPainter(target)
-            p.setCompositionMode(BLEND_QT.get(l.blend, QPainter.CompositionMode_SourceOver))
-            p.setOpacity(l.opacity)
-            if l.has_effects:
-                if ov is None:
-                    styled, at = l.styled_image()
-                    p.drawImage(rect.topLeft(), styled, rect)
+                return None
+            if shape is None and not base:
+                p = QPainter(target)
+                p.setCompositionMode(BLEND_QT.get(l.blend, QPainter.CompositionMode_SourceOver))
+                p.setOpacity(l.opacity)
+                if l.has_effects:
+                    if ov is None:
+                        styled, at = l.styled_image()
+                        p.drawImage(rect.topLeft(), styled, rect)
+                    else:
+                        styled, at = l.styled_image(img, mask, rect)
+                        p.drawImage(at.topLeft(), styled)
+                elif mask is not None:
+                    p.drawImage(rect.topLeft(), apply_mask(img.copy(rect), mask.copy(rect)))
                 else:
-                    styled, at = l.styled_image(img, mask, rect)
-                    p.drawImage(at.topLeft(), styled)
-            elif mask is not None:
-                p.drawImage(rect.topLeft(), apply_mask(img.copy(rect), mask.copy(rect)))
+                    p.drawImage(rect.topLeft(), img, rect)
+                p.end()
+                return None
+            plain = apply_mask(img.copy(rect), mask.copy(rect)) if mask is not None else img.copy(rect)
+            outline = plain                    # clipped layers follow the base's pixels, not its effects
+            if l.has_effects:
+                styled, at = l.styled_image() if ov is None else l.styled_image(img, mask, rect)
+                piece = new_image(rect.width(), rect.height())
+                q = QPainter(piece)
+                q.drawImage(at.topLeft() - rect.topLeft(), styled)
+                q.end()
             else:
-                p.drawImage(rect.topLeft(), img, rect)
-            p.end()
+                piece = plain
+        if shape is not None:
+            piece = QImage(piece)
+            q = QPainter(piece)
+            q.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+            q.drawImage(0, 0, shape)
+            q.end()
+        p = QPainter(target)
+        if not base:
+            p.setCompositionMode(BLEND_QT.get(PASS_AS.get(l.blend, l.blend), QPainter.CompositionMode_SourceOver))
+            p.setOpacity(l.opacity)
+        p.drawImage(rect.topLeft(), piece)
+        p.end()
+        return outline if base else None
 
     def _adjust_keys(self, skip_hidden=True):
         """{index of an adjustment layer: a key that changes whenever it or anything below it changes}."""
@@ -400,7 +464,7 @@ class Document(QObject):
         for i, l in enumerate(self.layers):
             below.append(l.state_key())
             # only top-level ones: inside a group, "what's below" depends on how the group is drawn
-            if l.adjust is not None and l.parent is None and (l.visible or not skip_hidden):
+            if l.adjust is not None and l.parent is None and not l.clip and (l.visible or not skip_hidden):
                 keys[i] = tuple(below)
         return keys
 
@@ -535,6 +599,12 @@ class Document(QObject):
         if not any(not l.is_group for l in rest):
             return False                         # always keep at least one layer
         self.checkpoint("Delete Group" if self.layers[i].is_group else "Delete Layer")
+        if not self.layers[i].clip:
+            for j in range(i + 1, len(self.layers)):
+                if self.layers[j].parent == self.layers[i].parent:
+                    if not self.layers[j].clip:
+                        break
+                    self.layers[j].clip = False
         self.layers = rest
         self.active = max(0, min(s - 1, len(rest) - 1)) if s > 0 else 0
         self.layers_changed.emit()
@@ -687,9 +757,16 @@ class Document(QObject):
             return True
         p = QPainter(img)
         if top.visible:
+            piece = top.styled_image()[0]
+            if top.clip and not below.clip:
+                piece = QImage(piece)                # clipped to the layer it merges into
+                q = QPainter(piece)
+                q.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+                q.drawImage(0, 0, below.masked_image())
+                q.end()
             p.setCompositionMode(BLEND_QT.get(top.blend))
             p.setOpacity(top.opacity)
-            p.drawImage(0, 0, top.styled_image()[0])
+            p.drawImage(0, 0, piece)
         p.end()
         below.image = img
         below.text = None
@@ -1093,6 +1170,7 @@ class Document(QObject):
         g = new_group(self._unique_name("Group"))
         g.parent = self.layers[i].parent
         self.layers[i].parent = g.uid
+        self.layers[i].clip = False
         self.layers.insert(i + 1, g)
         self.active = i + 1
         self.layers_changed.emit()
@@ -1121,6 +1199,59 @@ class Document(QObject):
             self.layers[j].parent = g.parent
         del self.layers[i]
         self.active = max(0, i - 1)
+        self.layers_changed.emit()
+        self.changed.emit(QRect())
+        return True
+
+    def clip_base(self, i):
+        """The layer (or group) that layer i is clipped to: the nearest unclipped one below it in the same
+        group. None if it isn't clipped, or has nothing below it to clip to."""
+        l = self.layers[i]
+        if not l.clip:
+            return None
+        # the item right below a layer's block is the top of the next sibling block down (a layer or a
+        # group), or something outside its group when it's at the bottom of the group
+        j = self.block_start(i) - 1
+        while j >= 0 and self.layers[j].parent == l.parent:
+            b = self.layers[j]
+            if not b.clip:
+                return j if b.adjust is None else None
+            j = self.block_start(j) - 1
+        return None
+
+    def is_clip_base(self, i):
+        """Whether some layer is clipped to layer i."""
+        l = self.layers[i]
+        if l.clip or l.adjust is not None:
+            return False
+        for j in range(i + 1, len(self.layers)):
+            o = self.layers[j]
+            if o.parent == l.parent:        # the next sibling up (anything before it is inside it)
+                return o.clip
+            if o.uid == l.parent:           # reached its own group: it's the top layer in there
+                return False
+        return False
+
+    def can_clip(self, i=None):
+        """Whether layer i can be clipped to the layer below it."""
+        i = self.active if i is None else i
+        l = self.layers[i]
+        if l.clip:
+            return True
+        saved, l.clip = l.clip, True
+        try:
+            return self.clip_base(i) is not None
+        finally:
+            l.clip = saved
+
+    def set_clip(self, on, index=None):
+        """Create (on) or release a clipping mask for a layer."""
+        i = self.active if index is None else index
+        l = self.layers[i]
+        if l.clip == on or (on and not self.can_clip(i)):
+            return False
+        self.checkpoint("Create Clipping Mask" if on else "Release Clipping Mask")
+        l.clip = on
         self.layers_changed.emit()
         self.changed.emit(QRect())
         return True

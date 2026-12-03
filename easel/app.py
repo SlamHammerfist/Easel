@@ -257,6 +257,26 @@ class MainWindow(QMainWindow):
         wrapper.__name__ = fn.__name__
         return wrapper
 
+    def toggle_clip(self, index=None):
+        """Layer > Create / Release Clipping Mask (Ctrl+Alt+G, or Alt+click the layer in the Layers panel):
+        show the layer only where the layer below it has pixels."""
+        d = self.doc
+        if d is None:
+            return
+        i = d.active if index is None else index
+        self.layers._settle()
+        l = d.layers[i]
+        if not l.clip and not d.can_clip(i):
+            self.hint("There's no layer below it in its group to clip it to." if d.block_start(i) == 0 or
+                      d.layers[d.block_start(i) - 1].parent != l.parent else
+                      "A layer can't be clipped to an adjustment layer.")
+            return
+        d.set_clip(not l.clip, i)
+        if l.clip:
+            b = d.clip_base(i)
+            self.hint(f"“{l.name}” now shows only where “{d.layers[b].name}” has pixels. "
+                      "Alt+click it again (or Ctrl+Alt+G) to release it.")
+
     def group_hint(self):
         self.hint(f"“{self.doc.layer.name}” is a group. Choose one of its layers to change pixels.")
 
@@ -314,6 +334,7 @@ class MainWindow(QMainWindow):
                            "Ctrl+G")
         self.act_ungroup = A("&Ungroup", lambda: self.doc and (self.layers._settle(), self.doc.ungroup()),
                              "Ctrl+Shift+G")
+        self.act_clip = A("Create &Clipping Mask", self.toggle_clip, "Ctrl+Alt+G")
         self.act_transform = A("Free &Transform", self.free_transform, "Ctrl+T")
         self.act_numeric_transform = A("&Numeric Transform…", self.transform)
         self.act_layer_flip_h = A("Flip Layer Horizontal", lambda: self.doc and self.doc.flip_layer(True))
@@ -453,6 +474,8 @@ class MainWindow(QMainWindow):
                       self.act_delete_layer])
         l.addSeparator()
         l.addActions([self.act_new_group, self.act_group, self.act_ungroup])
+        l.addSeparator()
+        l.addAction(self.act_clip)
         l.addSeparator()
         l.addActions([self.act_raise, self.act_lower])
         l.addSeparator()
@@ -1161,6 +1184,8 @@ class MainWindow(QMainWindow):
             self.act_delete_layer.setEnabled(any(not x.is_group for k, x in enumerate(d.layers)
                                                  if k < s0 or k > d.active))
             self.act_ungroup.setEnabled(d.layer.is_group)
+            self.act_clip.setText("Release &Clipping Mask" if d.layer.clip else "Create &Clipping Mask")
+            self.act_clip.setEnabled(d.can_clip())
             grp = d.layer.is_group
             for a in (self.act_transform, self.act_numeric_transform, self.act_layer_style, self.act_mask_reveal,
                       self.act_mask_hide, self.act_lock_layer):

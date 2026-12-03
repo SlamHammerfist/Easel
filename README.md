@@ -65,6 +65,10 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
   grouped, any other mode makes the group on its own first, so adjustment layers inside change only the group.
   The Move tool moves a whole group; duplicate, delete and Merge Group work on all of it. .ora files keep groups
   (GIMP and Krita open them as groups too)
+- **Clipping masks**: Alt+click a layer in the Layers panel (or *Layer → Create Clipping Mask*, Ctrl+Alt+G) to show
+  it only where the layer below has pixels. Clipped layers are stepped in with an arrow and their base's name is
+  underlined; several layers (adjustment layers too) can clip to one base, whose eye, opacity and blend mode
+  apply to all of them. Deleting the base releases them; .ora files keep them
 - **Adjustment layers** (*Layer → New Adjustment Layer*, or the ◐ button in the Layers panel): Brightness /
   Contrast, Levels, Curves, Exposure, Vibrance, Hue / Saturation, Color Balance, Black & White, Sepia, Invert,
   Posterize and Threshold as layers that change everything below them without touching its pixels. Change the
@@ -168,6 +172,7 @@ existing installs take the full installer instead.
 .\.venv\Scripts\python tests\effects_test.py       # layer effects (drop shadow, glow, stroke, overlay)
 .\.venv\Scripts\python tests\adjlayers_test.py     # adjustment layers
 .\.venv\Scripts\python tests\groups_test.py        # layer groups
+.\.venv\Scripts\python tests\clipping_test.py      # clipping masks
 .\.venv\Scripts\python tests\updater_test.py       # update checks and downloads, against a local fake GitHub
 .\.venv\Scripts\python tests\update_apply_test.py  # the real update helper on a copy of dist\EaselApp
 ```
