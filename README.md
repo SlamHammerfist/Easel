@@ -73,6 +73,10 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
   the centre, Ctrl+drag a corner distorts; Flip H, Flip V, 90° Left and 90° Right buttons; Enter applies, Esc
   cancels. Numeric Transform… takes exact values.
   Or turn on the Move tool's *Show Transform Controls* and drag a handle directly
+- **Warp** (*Edit → Warp*, or the **Warp** button in Free Transform): bend the layer, the selected pixels or a
+  mask with a 3 × 3 grid. Drag any of its 16 points, or the picture between them; a corner brings its handles
+  along (Alt: the corner alone). Ready-made styles with a Bend amount: Arc, Arch, Bulge, Flag, Rise, Squeeze.
+  The selection and the layer's mask bend too; text becomes pixels. Reset takes the bend out
 - **Editable text**, typed straight on the canvas: click with the Text tool and type (select with the mouse or
   Shift+arrows; Ctrl+A / C / X / V / Z work inside the text). Esc, Ctrl+Enter, *Done* or a click outside
   finishes it. Click existing text (or double-click its thumbnail, or *Layer → Edit Text…*) to type into it
@@ -230,6 +234,7 @@ existing installs take the full installer instead.
 .\.venv\Scripts\python tests\smoke_test.py         # the editor
 .\.venv\Scripts\python tests\mask_test.py          # layer masks
 .\.venv\Scripts\python tests\transform_test.py     # free transform
+.\.venv\Scripts\python tests\warp_test.py          # Warp
 .\.venv\Scripts\python tests\controls_test.py      # the Move tool's transform controls
 .\.venv\Scripts\python tests\text_test.py          # editable text layers
 .\.venv\Scripts\python tests\curves_test.py        # curves

@@ -29,6 +29,7 @@ from .adjustments import ADJUSTMENTS, INSTANT
 from . import adjustments as adjlib
 from . import recovery as reclib
 from . import shapes as shapelib
+from . import warp as warplib
 from .swatches import SwatchesPanel, SwatchStore
 from .chrome import FloatPanel, ToolGroupButton, WheelGuard, icon_file
 from .document import Document, mask_to_path, new_image, rect_path
@@ -383,6 +384,7 @@ class MainWindow(QMainWindow):
         self.act_clip = A("Create &Clipping Mask", self.toggle_clip, "Ctrl+Alt+G")
         self.act_transform = A("Free &Transform", self.free_transform, "Ctrl+T")
         self.act_numeric_transform = A("&Numeric Transform…", self.transform)
+        self.act_warp = A("&Warp", self.warp_layer)
         self.act_layer_flip_h = A("Flip Layer Horizontal", lambda: self.doc and self.doc.flip_layer(True))
         self.act_layer_flip_v = A("Flip Layer Vertical", lambda: self.doc and self.doc.flip_layer(False))
         self.act_layer_rot_cw = A("Rotate Layer 90° Clockwise", lambda: self.doc and self.doc.rotate_layer(90))
@@ -490,7 +492,7 @@ class MainWindow(QMainWindow):
         # commands that leave a free transform running (view changes, brush settings, undo cancels it)
         self._view_actions = {self.act_zoom_in, self.act_zoom_out, self.act_fit, self.act_actual, self.act_grid,
                               self.act_fullscreen, self.act_theme_toggle, self.act_shortcuts, self.act_about,
-                              self.act_menu, self.act_undo, self.act_redo, self.act_transform,
+                              self.act_menu, self.act_undo, self.act_redo, self.act_transform, self.act_warp,
                               self.act_new_guide, self.act_clear_guides, *self.view_pref_actions.values()}
         self._view_prefs_changed()
         self._view_actions.update(a for a in self.actions() if a.text().startswith(
@@ -525,7 +527,7 @@ class MainWindow(QMainWindow):
         e.addSeparator()
         e.addActions([self.act_fill_fg, self.act_fill_bg, self.act_caf, self.act_stroke])
         e.addSeparator()
-        e.addActions([self.act_fill_path, self.act_stroke_path, self.act_transform])
+        e.addActions([self.act_fill_path, self.act_stroke_path, self.act_transform, self.act_warp])
         i = m.addMenu("&Image")
         adj = i.addMenu("&Adjustments")
         for k in ("brightness", "levels", "curves", "exposure", None, "hue", "balance", "vibrance", None, "auto_levels",
@@ -551,7 +553,7 @@ class MainWindow(QMainWindow):
         l.addSeparator()
         l.addActions([self.act_raise, self.act_lower])
         l.addSeparator()
-        l.addActions([self.act_transform, self.act_numeric_transform])
+        l.addActions([self.act_transform, self.act_warp, self.act_numeric_transform])
         tr = l.addMenu("Rotate && Flip Layer")
         tr.addActions([self.act_layer_rot_cw, self.act_layer_rot_ccw, self.act_layer_flip_h, self.act_layer_flip_v])
         l.addAction(self.act_lock_layer)
@@ -976,8 +978,9 @@ class MainWindow(QMainWindow):
         v = self.view
         xform = v is not None and v.xform is not None
         path_x = xform and v.xform.get("kind") == "path"
+        warping = xform and v.xform.get("warp") is not None
         name = QLabel(("Transform Points" if v.xform["points"] else "Transform Path") if path_x
-                      else "Free Transform" if xform else TOOLS[tool][0])
+                      else "Warp" if warping else "Free Transform" if xform else TOOLS[tool][0])
         name.setObjectName("toolName")
         bar.addWidget(name)
         bar.addSeparator()
@@ -995,6 +998,49 @@ class MainWindow(QMainWindow):
                 sm.setChecked(v.xform["smooth"])
                 sm.toggled.connect(lambda on: self.view and self.view.set_transform_smooth(on))
                 bar.addWidget(sm)
+                wb = QPushButton("Warp")
+                wb.setObjectName("xform_warp")
+                wb.setCheckable(True)
+                wb.setChecked(warping)
+                wb.setToolTip("Bend the picture with a grid of points instead of a box.\n"
+                              "Switching back to the box keeps its corners and drops the bend.")
+                wb.toggled.connect(lambda on: self.view and self.view.set_warp(on))
+                bar.addWidget(wb)
+            if warping:
+                w = v.xform["warp"]
+                bar.addSeparator()
+                bar.addWidget(QLabel("Style"))
+                st = QComboBox()
+                st.setObjectName("warp_style")
+                st.addItems(warplib.STYLES)
+                st.setCurrentText(w["style"])
+                st.setToolTip("A ready-made bend of the box. Dragging a point makes it Custom.")
+                bar.addWidget(st)
+                bar.addWidget(QLabel("Bend"))
+                bend = QSpinBox()
+                bend.setObjectName("warp_bend")
+                bend.setRange(-100, 100)
+                bend.setSuffix("%")
+                bend.setValue(int(w["bend"]))
+                bend.setFixedWidth(70)
+                bend.setEnabled(w["style"] != "Custom")
+                bar.addWidget(bend)
+                st.currentTextChanged.connect(lambda t: (self.view and self.view.set_warp_style(t, bend.value()),
+                                                         bend.setEnabled(t != "Custom")))
+                bend.valueChanged.connect(lambda b: self.view and self.view.set_warp_style(st.currentText(), b))
+                rb = QPushButton("Reset")
+                rb.setObjectName("warp_reset")
+                rb.setToolTip("Take the bend out")
+                rb.clicked.connect(lambda: self.view and self.view.reset_warp())
+                bar.addWidget(rb)
+                bar.addSeparator()
+                l = QLabel("Drag points or the picture · a corner brings its handles (Alt: alone)")
+                l.setToolTip("Drag any of the 16 points, or the picture between them, to bend it. Dragging a "
+                             "corner moves its handles too; hold Alt to move the corner alone.\nArrow keys "
+                             "nudge. Enter or double-click applies, Esc cancels.")
+                l.setObjectName("mutedLabel")
+                bar.addWidget(l)
+                return
             lock = QCheckBox("Keep proportions")
             lock.setToolTip("Width and height resize together, from corners and edges.\n"
                             "Hold Shift while dragging to do the opposite.")
@@ -1313,6 +1359,7 @@ class MainWindow(QMainWindow):
         v.tool_hint.connect(self.hint)
         v.crop_state.connect(self._crop_state)
         v.transform_state.connect(lambda on, v=v: v is self.view and self._build_options())
+        v.warp_changed.connect(lambda v=v: v is self.view and self._build_options())
         v.text_state.connect(lambda on, v=v: v is self.view and QTimer.singleShot(0, self._build_options))
         doc.layers_changed.connect(lambda v=v: v is self.view and self._text_bar_check())
         doc.dirty_changed.connect(lambda d, v=v: self._update_tab_title(v))
@@ -1405,7 +1452,8 @@ class MainWindow(QMainWindow):
             self.act_clip.setText("Release &Clipping Mask" if d.layer.clip else "Create &Clipping Mask")
             self.act_clip.setEnabled(d.can_clip())
             grp = d.layer.is_group
-            for a in (self.act_transform, self.act_numeric_transform, self.act_layer_style, self.act_mask_reveal,
+            for a in (self.act_transform, self.act_warp, self.act_numeric_transform, self.act_layer_style,
+                      self.act_mask_reveal,
                       self.act_mask_hide, self.act_lock_layer):
                 a.setEnabled(not grp)
             self.act_lock_layer.setText("Unlock Transparent Pixels" if d.layer.locked else "Lock Transparent Pixels")
@@ -1434,7 +1482,7 @@ class MainWindow(QMainWindow):
                 # nothing to act on until a layer is chosen (Free Transform of a path still works)
                 for a in (self.act_dup_layer, self.act_delete_layer, self.act_merge_down, self.act_rename_layer,
                           self.act_raise, self.act_lower, self.act_group, self.act_ungroup, self.act_clip,
-                          self.act_numeric_transform, self.act_layer_flip_h, self.act_layer_flip_v,
+                          self.act_numeric_transform, self.act_warp, self.act_layer_flip_h, self.act_layer_flip_v,
                           self.act_layer_rot_cw, self.act_layer_rot_ccw, self.act_lock_layer, self.act_edit_text,
                           self.act_rasterize_text, self.act_layer_style, self.act_edit_adjust, self.act_clear_style,
                           self.act_mask_reveal, self.act_mask_hide, self.act_mask_edit, self.act_mask_disable,
@@ -2372,6 +2420,27 @@ class MainWindow(QMainWindow):
             self.group_hint()
             return
         v.begin_transform()
+
+    def warp_layer(self):
+        """Edit → Warp: Free Transform, straight into bending the layer (or the selected pixels)."""
+        v = self.view
+        if v is None:
+            return
+        if not self.doc.layer_selected:
+            self.no_layer_hint()
+            return
+        if self.doc.layer.is_group:
+            self.group_hint()
+            return
+        if v.xform is None:
+            # pixels, even with a path tool in hand
+            tool, v.tool = v.tool, "move" if v.tool in ("pen", "path_select", "direct_select") else v.tool
+            try:
+                v.begin_transform()
+            finally:
+                v.tool = tool
+        if v.can_warp():
+            v.set_warp(True)
 
     @_need_pixels
     def transform(self):

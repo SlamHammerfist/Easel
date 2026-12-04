@@ -19,6 +19,7 @@ from .selecttools import QuickSelect
 from . import shapes as shapelib
 from . import paths as pathlib
 from . import brushes
+from . import warp as warplib
 from .brushes import brush_tip
 from . import imageops as ops
 from . import text as textlib
@@ -246,6 +247,7 @@ class CanvasView(QAbstractScrollArea):
     tool_hint = Signal(str)
     crop_state = Signal(bool)
     transform_state = Signal(bool)    # free transform started / ended
+    warp_changed = Signal()           # warp switched on or off, or its shape changed by hand
     text_state = Signal(bool)         # typing on the canvas started / ended
 
     def __init__(self, doc, opts, prefs=None):
@@ -762,8 +764,11 @@ class CanvasView(QAbstractScrollArea):
         if sel is not None:
             off = d.get("sel_offset")
             if self.xform is not None and self.xform["sel"] is not None:
-                m = self.transform_matrix()
-                sel = m.map(sel) if m is not None else sel
+                if self.xform.get("warp") is not None:
+                    sel = self.xform["warp"].get("sel_preview") or sel
+                else:
+                    m = self.transform_matrix()
+                    sel = m.map(sel) if m is not None else sel
             path = tr.map(sel.translated(off) if off else sel)
             self._ants(p, path)
         if self.text_edit is not None:
@@ -878,9 +883,54 @@ class CanvasView(QAbstractScrollArea):
         p.restore()
 
     def _paint_transform_box(self, p):
+        if self.xform.get("warp") is not None:
+            self._paint_warp(p)
+            return
         self._paint_box(p, self._xform_view_quad())
         if self.drag is not None and self.drag.get("kind") == "xform" and self.mouse_doc is not None:
             self._label(p, self.view_transform().map(self.mouse_doc) + QPointF(16, 16), self.transform_info())
+
+    def _paint_warp(self, p):
+        """The warp: its outline and grid lines as they bend, and the 16 points that bend them."""
+        ctrl = self.xform["warp"]["ctrl"]
+        tr = self.view_transform()
+        t = np.linspace(0, 1, 33)
+        lines = []
+        for k in range(4):                      # lines across and down, at 0, 1/3, 2/3 and 1
+            f = np.full_like(t, k / 3)
+            lines.append(warplib.evaluate(ctrl, t, f))
+            lines.append(warplib.evaluate(ctrl, f, t))
+        accent = QColor(theme.current["accent"])
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setBrush(Qt.NoBrush)
+        polys = [tr.map(QPolygonF([QPointF(x, y) for x, y in ln])) for ln in lines]
+        inner = QColor(accent)
+        inner.setAlpha(150)
+        for k, poly in enumerate(polys):
+            if k // 2 in (0, 3):            # the outline
+                p.setPen(QPen(QColor(0, 0, 0, 120), 3))
+                p.drawPolyline(poly)
+                p.setPen(QPen(accent, 1.4))
+            else:                           # the grid inside, lighter so the picture shows through
+                p.setPen(QPen(inner, 1))
+            p.drawPolyline(poly)
+        pts = [[tr.map(QPointF(*ctrl[j, i])) for i in range(4)] for j in range(4)]
+        # each corner's two handles hang off it, like a curve's handles
+        p.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), 170), 1))
+        for (j, i), nbrs in WARP_HANDLE_LINKS:
+            for (jj, ii) in nbrs[:2]:       # the two along its edges (the inner one just comes along)
+                p.drawLine(pts[j][i], pts[jj][ii])
+        for j in range(4):
+            for i in range(4):
+                c = pts[j][i]
+                p.setPen(QPen(accent, 1.4))
+                p.setBrush(QColor("white"))
+                if (j, i) in WARP_CORNERS:
+                    p.drawRect(QRectF(c.x() - 4.5, c.y() - 4.5, 9, 9))
+                else:
+                    p.drawEllipse(c, 3.5, 3.5)
+        p.restore()
 
     def _paint_box(self, p, quad, centre=True):
         """A transform box with its eight handles; `quad` is in view coordinates."""
@@ -1700,7 +1750,7 @@ class CanvasView(QAbstractScrollArea):
                     self._text_updated(redraw=False)
                 return True
             if self.xform is not None and e.button() == Qt.LeftButton and self.tool != "hand":
-                if self._xform_hit(e.position())[0] == "move":
+                if self._xform_hit(e.position())[0] in ("move", "surface"):
                     self.apply_transform()
                 return True
             if self.tool == "crop" and self.crop_rect is not None:
@@ -1939,6 +1989,8 @@ class CanvasView(QAbstractScrollArea):
         self.drag = None
         if kind == "xform":
             self._preview_transform()     # full quality now the drag is over
+            if self.xform is not None and self.xform.get("warp") is not None:
+                self.warp_changed.emit()
             return
         if kind in PATH_DRAGS:
             self._path_release(d)
@@ -2848,7 +2900,7 @@ class CanvasView(QAbstractScrollArea):
             "src": r, "quad": [r.topLeft(), r.topRight(), r.bottomRight(), r.bottomLeft()],
             "piece": piece.copy(src), "hole": hole, "sel": sel, "angle": 0.0, "smooth": True,
             "mask": layer.mask if (sel is None and not layer.editing_mask) else None,
-            "layer": doc.active, "editing_mask": layer.editing_mask, "dirty": QRectF(doc.rect),
+            "layer": doc.active, "editing_mask": layer.editing_mask, "dirty": QRectF(doc.rect), "warp": None,
         }
         self.transform_state.emit(True)
         self._preview_transform()
@@ -2933,17 +2985,28 @@ class CanvasView(QAbstractScrollArea):
     def _preview_transform(self):
         x = self.xform
         m = self.transform_matrix()
-        if m is None:
+        if m is None and x.get("warp") is None:
             return
         if x.get("kind") == "path":
             x["preview"] = self._transformed_path(m)
             self.viewport().update()
             return
-        big = x["piece"].width() * x["piece"].height() > 4_000_000
-        out, mask = self._render_transform(m, x["smooth"] and not (big and self.drag is not None))
+        dragging = self.drag is not None
+        if x.get("warp") is not None:
+            w = x["warp"]
+            big = x["piece"].width() * x["piece"].height() > 1_000_000
+            n = min(warplib.mesh_size(w["ctrl"]), 20) if dragging else None
+            out, mask = self._render_warp(x["smooth"] and not (big and dragging), n)
+            x["quad"] = warplib.corners(w["ctrl"])
+            if x["sel"] is not None:
+                w["sel_preview"] = warplib.warp_path(x["sel"], x["src"], w["ctrl"])
+            now = warplib.bounds(w["ctrl"])
+        else:
+            big = x["piece"].width() * x["piece"].height() > 4_000_000
+            out, mask = self._render_transform(m, x["smooth"] and not (big and dragging))
+            now = QPolygonF(x["quad"]).boundingRect()
         self.override = {x["layer"]: (out, mask) if mask is not None else out}
         # redraw only what changed: where the content was, was last frame, and is now
-        now = QPolygonF(x["quad"]).boundingRect()
         rect = x["dirty"].united(now).united(x["src"]).toAlignedRect().adjusted(-2, -2, 2, 2)
         x["dirty"] = now
         if mask is not None:
@@ -2964,6 +3027,12 @@ class CanvasView(QAbstractScrollArea):
             self.drag = None
         m = self.transform_matrix()
         r = x["src"]
+        if x.get("warp") is not None:
+            if np.abs(x["warp"]["ctrl"] - warplib.grid_from_transform(r)).max() < 1e-6:
+                self.cancel_transform()
+            else:
+                self._apply_warp()
+            return
         unchanged = all(QLineF(a, b).length() < 1e-6 for a, b in
                         zip(x["quad"], [r.topLeft(), r.topRight(), r.bottomRight(), r.bottomLeft()]))
         if m is None or unchanged:
@@ -3092,7 +3161,23 @@ class CanvasView(QAbstractScrollArea):
         return None
 
     def _xform_hit(self, pos):
-        """'handle', index | 'move' | 'rotate' for a view position."""
+        """'handle', index | 'move' | 'rotate' for a view position. Warping: 'point', (row, col) |
+        'surface', (u, v) | 'none'."""
+        w = self.xform.get("warp")
+        if w is not None:
+            tr = self.view_transform()
+            best = None
+            for j in range(4):
+                for i in range(4):
+                    c = tr.map(QPointF(*w["ctrl"][j, i]))
+                    d = max(abs(c.x() - pos.x()), abs(c.y() - pos.y()))
+                    if d <= 7 and (best is None or d < best[0]):
+                        best = (d, (j, i))
+            if best is not None:
+                return "point", best[1]
+            pt = self.to_doc(pos)
+            uv = warplib.locate(w["ctrl"], pt.x(), pt.y(), tol=2.0 / max(self.zoom, 1e-9))
+            return ("surface", uv) if uv is not None else ("none", None)
         for i, h in enumerate(self._xform_handles()):
             if abs(h.x() - pos.x()) <= 7 and abs(h.y() - pos.y()) <= 7:
                 return "handle", i
@@ -3102,7 +3187,11 @@ class CanvasView(QAbstractScrollArea):
 
     def _xform_cursor(self, pos):
         kind, i = self._xform_hit(pos)
-        if kind == "move":
+        if kind == "point":
+            return Qt.PointingHandCursor
+        if kind == "none":
+            return Qt.ArrowCursor
+        if kind in ("move", "surface"):
             return Qt.SizeAllCursor
         if kind == "rotate":
             return _rotate_cursor()
@@ -3113,6 +3202,8 @@ class CanvasView(QAbstractScrollArea):
         kind, i = self._xform_hit(pos)
         self.drag = {"kind": "xform", "mode": kind, "handle": i, "start": pt, "quad0": list(x["quad"]),
                      "angle0": x["angle"]}
+        if x.get("warp") is not None:
+            self.drag["ctrl0"] = x["warp"]["ctrl"].copy()
 
     def _xform_drag(self, pt, mods):
         d = self.drag
@@ -3122,6 +3213,25 @@ class CanvasView(QAbstractScrollArea):
                             bool(mods & Qt.ControlModifier))
         delta = pt - d["start"]
         self._snap_hits = []
+        w = x.get("warp")
+        if w is not None:
+            if d["mode"] == "none":
+                return
+            dv = np.array([delta.x(), delta.y()])
+            if d["mode"] == "point":
+                j, i = d["handle"]
+                ctrl = d["ctrl0"].copy()
+                ctrl[j, i] += dv
+                if (j, i) in WARP_CORNERS and not alt:
+                    # a corner brings its handles along, as a curve's point does (Alt: just the corner)
+                    for (jj, ii) in dict(WARP_HANDLE_LINKS)[(j, i)]:
+                        ctrl[jj, ii] += dv
+            else:
+                ctrl = warplib.drag_surface(d["ctrl0"], *d["handle"], dv)
+            w["ctrl"] = ctrl
+            w["style"] = "Custom"
+            self._preview_transform()
+            return
         if d["mode"] == "move":
             axes = "xy"
             if shift:
@@ -3158,10 +3268,102 @@ class CanvasView(QAbstractScrollArea):
                 x["quad"] = _scale_quad(q0, self.HANDLE_PARAMS[i], d["start"], pt, keep, alt) or q0
         self._preview_transform()
 
+    # ------------------------------------------------------------ warp (part of free transform)
+    def can_warp(self):
+        return self.xform is not None and self.xform.get("kind") != "path"
+
+    def set_warp(self, on):
+        """Switch Free Transform to warping (a grid of points that bend the pixels) and back. The warp
+        starts from the box as it is; switching back keeps its corners but drops the bend."""
+        x = self.xform
+        if not self.can_warp() or bool(on) == (x.get("warp") is not None):
+            return
+        if self.drag is not None and self.drag.get("kind") == "xform":
+            self.drag = None
+        if on:
+            base = warplib.grid_from_transform(x["src"], self.transform_matrix())
+            x["warp"] = {"ctrl": base.copy(), "base": base, "style": "Custom", "bend": 50}
+            self.tool_hint.emit("Drag the points or the picture itself to bend it. Drag a corner to bring its "
+                                "handles along (Alt: the corner alone). Enter applies, Esc cancels.")
+        else:
+            x["warp"] = None
+            # straight sides between the warp's corners
+            x["angle"] = -QLineF(x["quad"][0], x["quad"][1]).angle()
+        self._preview_transform()
+        self._update_cursor()
+        self.viewport().update()
+        self.warp_changed.emit()
+
+    def set_warp_style(self, style, bend=None):
+        """A preset bend (Arc, Arch, Bulge, Flag, Rise, Squeeze) of the box the warp started from."""
+        x = self.xform
+        if x is None or x.get("warp") is None:
+            return
+        w = x["warp"]
+        if bend is not None:
+            w["bend"] = bend
+        w["style"] = style
+        if style != "Custom":
+            w["ctrl"] = warplib.styled(w["base"], style, w["bend"])
+        self._preview_transform()
+        self.viewport().update()
+
+    def reset_warp(self):
+        x = self.xform
+        if x is None or x.get("warp") is None:
+            return
+        x["warp"]["ctrl"] = x["warp"]["base"].copy()
+        x["warp"]["style"] = "Custom"
+        self._preview_transform()
+        self.viewport().update()
+        self.warp_changed.emit()
+
+    def _render_warp(self, smooth, n=None):
+        """(pixels, carried mask or None) bent by the warp."""
+        x = self.xform
+        ctrl = x["warp"]["ctrl"]
+        out = warplib.warp_over(x["piece"], x["src"], ctrl, x["hole"], smooth, n)
+        mask = None
+        if x["mask"] is not None:
+            mask = warplib.warp_over(x["mask"].copy(x["src"].toAlignedRect()), x["src"], ctrl,
+                                     new_mask(self.doc.width, self.doc.height), smooth, n)
+        return out, mask
+
+    def _apply_warp(self):
+        x = self.xform
+        out, mask = self._render_warp(x["smooth"])
+        doc = self.doc
+        self._xform_internal = True
+        try:
+            doc.checkpoint("Warp")
+            l = doc.layers[x["layer"]]
+            if l.text is not None and not x["editing_mask"]:
+                l.text = None                   # bent text is pixels from now on
+            self.xform = None
+            self.override = None
+            if mask is not None:
+                l.mask = mask
+            if x["sel"] is not None:
+                doc.set_selection(warplib.warp_path(x["sel"], x["src"], x["warp"]["ctrl"]), record=False)
+            doc.set_layer_image(out)
+            doc.layers_changed.emit()
+        finally:
+            self._xform_internal = False
+            self.transform_state.emit(False)
+            self._update_cursor()
+            self.viewport().update()
+
     def flip_transform(self, horizontal=True):
         """Mirror what's being transformed across the middle of its box."""
         x = self.xform
         if x is None:
+            return
+        if x.get("warp") is not None:
+            w = x["warp"]
+            for k in ("ctrl", "base"):
+                w[k] = w[k][:, ::-1].copy() if horizontal else w[k][::-1].copy()
+            self._preview_transform()
+            self.viewport().update()
             return
         q = x["quad"]
         x["quad"] = [q[1], q[0], q[3], q[2]] if horizontal else [q[3], q[2], q[1], q[0]]
@@ -3175,6 +3377,15 @@ class CanvasView(QAbstractScrollArea):
             return
         c = sum(x["quad"], QPointF()) / 4
         rot = QTransform().translate(c.x(), c.y()).rotate(degrees).translate(-c.x(), -c.y())
+        if x.get("warp") is not None:
+            a = math.radians(degrees)
+            m = np.array([[math.cos(a), -math.sin(a)], [math.sin(a), math.cos(a)]])
+            cc = np.array([c.x(), c.y()])
+            for k in ("ctrl", "base"):
+                x["warp"][k] = (x["warp"][k] - cc) @ m.T + cc
+            self._preview_transform()
+            self.viewport().update()
+            return
         x["quad"] = [rot.map(q) for q in x["quad"]]
         x["angle"] += degrees
         self._preview_transform()
@@ -3182,6 +3393,11 @@ class CanvasView(QAbstractScrollArea):
 
     def nudge_transform(self, dx, dy):
         x = self.xform
+        if x.get("warp") is not None:
+            for k in ("ctrl", "base"):
+                x["warp"][k] = x["warp"][k] + (dx, dy)
+            self._preview_transform()
+            return
         x["quad"] = [q + QPointF(dx, dy) for q in x["quad"]]
         self._preview_transform()
 
@@ -3273,6 +3489,11 @@ def _scale_quad(q0, handle, start, pt, keep_aspect, from_centre):
 
 
 _rot_cursor = []
+WARP_CORNERS = {(0, 0), (0, 3), (3, 0), (3, 3)}
+# each corner of the warp grid and the points that act as its handles (the two along its edges and the
+# inner one diagonally in)
+WARP_HANDLE_LINKS = [((0, 0), [(0, 1), (1, 0), (1, 1)]), ((0, 3), [(0, 2), (1, 3), (1, 2)]),
+                     ((3, 0), [(3, 1), (2, 0), (2, 1)]), ((3, 3), [(3, 2), (2, 3), (2, 2)])]
 _outline_cursors = {}
 BRUSH_CURSOR_MAX = 300          # screen pixels; bigger brushes draw their outline on the canvas
 BRUSH_CURSOR_MIN = 5            # tiny brushes still show a small, visible circle
