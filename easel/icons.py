@@ -91,6 +91,17 @@ def _draw_tool(name, p, c):
         p.drawLine(QPointF(21, 21), QPointF(14, 14))
         p.setBrush(QColor(c))
         p.drawEllipse(QPointF(12.5, 12.5), 2.6, 2.6)
+    elif name == "object_select":
+        # a dashed box with a solid shape inside it
+        pen = QPen(QColor(c), 1.4, Qt.CustomDashLine, Qt.FlatCap)
+        pen.setDashPattern([2.0, 1.6])
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawRect(QRectF(2.5, 2.5, 19, 19))
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(c))
+        p.drawEllipse(QRectF(8, 5.5, 8, 7.5))
+        p.drawRoundedRect(QRectF(6.5, 12.5, 11, 6.5), 3, 3)
     elif name == "wand":
         p.drawLine(QPointF(4, 20), QPointF(14, 10))
         _pen(p, c, 1.4)
@@ -350,7 +361,7 @@ def _draw_tool(name, p, c):
     return True
 
 
-TOOL_ICONS = {"move", "rect_select", "ellipse_select", "lasso", "poly_lasso", "quick_select", "wand", "crop", "eyedropper", "brush",
+TOOL_ICONS = {"move", "rect_select", "ellipse_select", "lasso", "poly_lasso", "quick_select", "object_select", "wand", "crop", "eyedropper", "brush",
               "pencil", "eraser", "fill", "gradient", "clone", "smudge", "blur", "sharpen", "dodge",
               "burn", "sponge", "bg_eraser", "magic_eraser", "heal", "text", "rect", "round_rect", "polygon", "star", "custom",
               "ellipse", "line", "arrow", "zoom", "hand", "mask", "adjust", "group", "pen", "path_select",

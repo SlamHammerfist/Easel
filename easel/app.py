@@ -51,6 +51,8 @@ TOOLS = {
     "wand": ("Magic Wand", "Select similar colours (W). Shift adds, Alt subtracts"),
     "quick_select": ("Quick Selection", "Paint over an area to select it; the selection grows to its edges (W). "
                                         "Alt subtracts"),
+    "object_select": ("Object Selection", "Drag a box or a lasso round an object to select it (W). "
+                                          "Shift adds, Alt subtracts"),
     "crop": ("Crop", "Crop the image (C): drag a box, then press Enter"),
     "eyedropper": ("Eyedropper", "Pick a colour (I). Alt+click picks the background colour"),
     "brush": ("Brush", "Paint with a soft or hard brush (B). Shift+click draws a straight line"),
@@ -83,11 +85,11 @@ TOOLS = {
     "hand": ("Hand", "Scroll by dragging (H, or hold Space)"),
     "zoom": ("Zoom", "Click to zoom in, Alt+click to zoom out (Z)"),
 }
-TOOL_GROUPS = [["move"], None, ["rect_select", "ellipse_select"], ["lasso", "poly_lasso"], ["wand", "quick_select"], ["crop"], None,
+TOOL_GROUPS = [["move"], None, ["rect_select", "ellipse_select"], ["lasso", "poly_lasso"], ["object_select", "quick_select", "wand"], ["crop"], None,
                ["brush", "pencil"], ["heal"], ["clone"], ["eraser", "bg_eraser", "magic_eraser"], ["fill", "gradient"],
                ["blur", "sharpen", "smudge"], ["dodge", "burn", "sponge"], None,
                ["text"], ["pen"], ["path_select", "direct_select"], ["rect", "round_rect", "ellipse", "polygon", "star", "line", "arrow", "custom"], ["eyedropper"], None, ["hand"], ["zoom"]]
-TOOL_KEYS = {"V": ["move"], "M": ["rect_select", "ellipse_select"], "L": ["lasso", "poly_lasso"], "W": ["wand", "quick_select"], "C": ["crop"],
+TOOL_KEYS = {"V": ["move"], "M": ["rect_select", "ellipse_select"], "L": ["lasso", "poly_lasso"], "W": ["object_select", "quick_select", "wand"], "C": ["crop"],
              "I": ["eyedropper"], "B": ["brush", "pencil"], "S": ["clone"], "E": ["eraser", "bg_eraser", "magic_eraser"],
              "J": ["heal"],
              "R": ["blur", "sharpen", "smudge"], "O": ["dodge", "burn", "sponge"],
@@ -1201,6 +1203,22 @@ class MainWindow(QMainWindow):
             check("Sample all layers", o.sample_merged, lambda v: o.set(sample_merged=v))
             bar.addSeparator()
             hint("Paint to add to the selection, Alt to subtract.  [ ] change size.")
+        elif tool == "object_select":
+            sel_modes()
+            bar.addSeparator()
+            bar.addWidget(QLabel("Draw"))
+            c = QComboBox()
+            c.setObjectName("objectMode")
+            for key, label in (("rect", "Rectangle"), ("lasso", "Lasso")):
+                c.addItem(label, key)
+            c.setToolTip("Drag a box round the object, or draw round it freehand")
+            c.setCurrentIndex(max(0, c.findData(o.object_mode)))
+            c.currentIndexChanged.connect(lambda i, c=c: o.set(object_mode=c.currentData()))
+            bar.addWidget(c)
+            check("Sample all layers", o.sample_merged, lambda v: o.set(sample_merged=v))
+            bar.addSeparator()
+            hint("Take in all of the object, with a little background round it. Then Select and Mask "
+                 "(Alt+Ctrl+R) can refine hair and soft edges.")
         elif tool == "wand":
             sel_modes()
             bar.addSeparator()
@@ -1355,7 +1373,7 @@ class MainWindow(QMainWindow):
                          ("bg_sampling", str), ("bg_limits", str), ("bg_tolerance", int), ("protect_fg", bool),
                          ("corner_radius", int), ("sides", int), ("star_points", int), ("star_inner", float),
                          ("custom_shape", str), ("symmetry", str), ("sym_count", int),
-                         ("sym_mirror", bool)) + tuple(brushes.TYPES.items()):
+                         ("sym_mirror", bool), ("object_mode", str)) + tuple(brushes.TYPES.items()):
             v = s.value("tools/" + key)
             if v is not None:
                 try:
@@ -1374,7 +1392,7 @@ class MainWindow(QMainWindow):
                     "keep_aspect", "text_family", "text_size", "text_bold", "text_italic", "text_align", "text_aa",
                     "strength", "tone", "sponge", "bg_sampling", "bg_limits", "bg_tolerance", "protect_fg",
                     "corner_radius", "sides", "star_points", "star_inner", "custom_shape", "symmetry", "sym_count",
-                    "sym_mirror") + tuple(brushes.TYPES):
+                    "sym_mirror", "object_mode") + tuple(brushes.TYPES):
             self.settings.setValue("tools/" + key, getattr(o, key))
         self.settings.setValue("tools/primary", o.primary.name())
         self.settings.setValue("tools/secondary", o.secondary.name())

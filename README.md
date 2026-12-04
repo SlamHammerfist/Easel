@@ -147,6 +147,9 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
   Discontiguous, Protect foreground colour); the Magic Eraser erases an area of similar colour with one click
 - **Polygonal Lasso** (L, with the Lasso): click corners for straight-edged selections; click the first corner,
   double-click or press Enter to close, Backspace removes the last corner, Shift snaps to 45°
+- **Object Selection** (W): drag a box, or draw a lasso, round an object and Easel selects the object; it
+  learns the colours of the object and its background and follows the picture's edges. Shift adds, Alt
+  subtracts
 - **Quick Selection** (W, with the Magic Wand): paint over an area and the selection grows out to its edges;
   further strokes add, Alt subtracts
 - **Select → Color Range…**: select by a colour picked from a preview (with fuzziness), a hue range (Reds,
@@ -247,6 +250,7 @@ existing installs take the full installer instead.
 .\.venv\Scripts\python tests\warp_test.py          # Warp
 .\.venv\Scripts\python tests\symmetry_test.py      # symmetry painting
 .\.venv\Scripts\python tests\selectmask_test.py    # Select and Mask
+.\.venv\Scripts\python tests\objectselect_test.py  # Object Selection
 .\.venv\Scripts\python tests\controls_test.py      # the Move tool's transform controls
 .\.venv\Scripts\python tests\text_test.py          # editable text layers
 .\.venv\Scripts\python tests\curves_test.py        # curves

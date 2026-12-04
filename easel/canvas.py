@@ -25,13 +25,13 @@ from . import imageops as ops
 from . import text as textlib
 from . import theme
 from .textedit import TextEditor
-from .document import mask_to_path, new_image, new_mask, rect_path
+from .document import mask_to_path, new_image, new_mask, path_to_mask, rect_path
 from .imageops import LAYER_FORMAT
 
 PAINT_TOOLS = ("brush", "pencil", "eraser", "clone", "heal") + RETOUCH_TOOLS
 SIZE_TOOLS = PAINT_TOOLS + ("quick_select",)
 SHAPE_TOOLS = ("rect", "round_rect", "ellipse", "polygon", "star", "line", "arrow", "custom")
-SELECT_TOOLS = ("rect_select", "ellipse_select", "lasso", "wand")
+SELECT_TOOLS = ("rect_select", "ellipse_select", "lasso", "wand", "object_select")
 PATH_TOOLS = ("pen", "path_select", "direct_select")
 SYM_TOOLS = ("brush", "pencil", "eraser")        # tools that can paint with symmetry
 SYM_MODES = ("off", "vertical", "horizontal", "both", "radial")
@@ -191,6 +191,7 @@ class ToolOptions(QObject):
         self.tolerance = 32
         self.contiguous = True
         self.sample_merged = False
+        self.object_mode = "rect"       # Object Selection: drag a "rect" or a "lasso" round the object
         self.sel_mode = "new"
         self.shape_mode = "stroke"      # stroke | fill | both
         self.line_width = 4
@@ -1852,10 +1853,11 @@ class CanvasView(QAbstractScrollArea):
                 self.tool_hint.emit("Alt+click to choose where to clone from first.")
                 return
             self._begin_stroke(pt, bool(mods & Qt.ShiftModifier), alt)
-        elif tool in ("rect_select", "ellipse_select", "lasso"):
-            if tool != "lasso":
+        elif tool in ("rect_select", "ellipse_select", "lasso", "object_select"):
+            shape = self._sel_shape()
+            if shape != "lasso":
                 pt = self.snap_point(pt)
-            path = QPainterPath(pt) if tool == "lasso" else None
+            path = QPainterPath(pt) if shape == "lasso" else None
             self.drag = {"kind": "select", "start": pt, "end": pt, "path": path,
                          "mode": self._sel_mode(mods), "points": [pt]}
         elif tool == "poly_lasso":
@@ -1945,13 +1947,14 @@ class CanvasView(QAbstractScrollArea):
         elif kind == "quick":
             self._quick_to(pt)
         elif kind == "select":
-            if self.tool != "lasso":
+            shape = self._sel_shape()
+            if shape != "lasso":
                 pt = self.snap_point(pt)
             d["end"] = pt
-            if self.tool == "lasso":
+            if shape == "lasso":
                 d["path"].lineTo(pt)
             else:
-                d["path"] = self._shape_path(self.tool, d["start"], pt, shift)
+                d["path"] = self._shape_path(shape, d["start"], pt, shift)
             self.viewport().update()
         elif kind == "gradient":
             end = pt
@@ -2562,9 +2565,15 @@ class CanvasView(QAbstractScrollArea):
         self._set_preview(out)
 
     # ------------------------------------------------------------ selection tools
+    def _sel_shape(self):
+        """The shape a selection drag draws: Object Selection draws a box or a lasso."""
+        if self.tool == "object_select":
+            return "lasso" if self.opts.object_mode == "lasso" else "rect_select"
+        return self.tool
+
     def _finish_select(self, d):
         mode = d["mode"]
-        tool = self.tool
+        tool = self._sel_shape()
         if tool == "lasso":
             path = d["path"]
             path.closeSubpath()
@@ -2573,6 +2582,9 @@ class CanvasView(QAbstractScrollArea):
         else:
             r = QRectF(d["start"], d["end"]).normalized()
             path = d["path"] if (r.width() >= 1 and r.height() >= 1) else None
+        if self.tool == "object_select":
+            self._find_object(path, mode)
+            return
         if path is None:
             if mode == "new":
                 self.doc.deselect()
@@ -2580,6 +2592,34 @@ class CanvasView(QAbstractScrollArea):
             return
         self.doc.combine_selection(path, mode, {"rect_select": "Rectangular Marquee", "ellipse_select": "Elliptical Marquee",
                                                 "lasso": "Lasso"}[tool])
+        self.viewport().update()
+
+    def _find_object(self, path, mode):
+        """Object Selection: select the object inside the box or lasso `path`."""
+        from .objectselect import find_object
+        doc = self.doc
+        region = None
+        if path is not None:
+            region = path_to_mask(path, doc.width, doc.height) >= 128
+        if region is None or region.sum() < 16:
+            self.tool_hint.emit("Drag a box round the object you want to select.")
+            self.viewport().update()
+            return
+        self.viewport().setCursor(Qt.WaitCursor)
+        QGuiApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            src = doc.composite() if self.opts.sample_merged else doc.target
+            found = find_object(ops.to_array(src), region) >= 0.5
+            obj = mask_to_path(found) if found.any() else None
+        finally:
+            QGuiApplication.restoreOverrideCursor()
+            self._update_cursor()
+        if obj is None:
+            self.tool_hint.emit("No object found there. Try a box that takes in all of it, with a little "
+                                "background round the edge.")
+            self.viewport().update()
+            return
+        doc.combine_selection(obj, mode, "Object Selection")
         self.viewport().update()
 
     # ------------------------------------------------------------ polygonal lasso
