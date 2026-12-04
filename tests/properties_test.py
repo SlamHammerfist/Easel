@@ -38,13 +38,12 @@ win = MainWindow()
 win.resize(1300, 900)
 win.show()
 P = win.properties
-check(win.side_tabs.indexOf(P) == 1 and win.side_tabs.tabText(1) == "Properties",
-      "a Properties tab, next to Layers")
+check(win.sidebar.row_of("properties") is not None, "a Properties panel in the sidebar")
 check(any("Open or create" in l.text() for l in P.findChildren(QLabel)), "with no image, it says so")
 
 doc = Document(400, 300, "#ffffff")
 win.add_document(doc)
-win.side_tabs.setCurrentWidget(P)
+win.sidebar.show_panel("properties")
 app.processEvents()
 
 

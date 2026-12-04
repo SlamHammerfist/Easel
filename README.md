@@ -44,7 +44,12 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
   image deletes its copy. Turn it off under *File → Save Recovery Copies Automatically*
 - New image presets (HD, 4K, A4/Letter @ 300 dpi, social sizes…), new from clipboard, open as layers
 - History panel: click any step to go back to it
-- **Properties panel** (tab beside Layers): shows what the current layer is (pixel, text, group, adjustment) and
+- **Customisable sidebar**: the right-hand panels sit in rows of tabs (Color; Properties; Layers, Paths and
+  History to start with). Drag a tab along its row to reorder it, onto another row's tabs to move it there, or
+  onto a panel to give it a new row above or below. Drag a row's ⠿ grip to move the whole row, and the lines
+  between rows to resize them. Right-click a tab (or click the grip) for the same moves and *Reset Sidebar
+  Layout*. The arrangement is remembered
+- **Properties panel**: shows what the current layer is (pixel, text, group, adjustment) and
   its contents' width, height and position. Type new values to resize (keeping proportions, or not) or move it,
   type an angle to rotate it, or use Flip H / Flip V / 90°. **Align** lines it up with the canvas, or with the
   selection if there is one. **Quick actions** suit the layer (Free Transform, Select Pixels, Layer Style,
@@ -236,6 +241,7 @@ existing installs take the full installer instead.
 .\.venv\Scripts\python tests\presets_test.py       # brush presets
 .\.venv\Scripts\python tests\liquify_test.py       # Filter > Liquify
 .\.venv\Scripts\python tests\properties_test.py    # the Properties panel
+.\.venv\Scripts\python tests\sidebar_test.py       # the customisable sidebar
 .\.venv\Scripts\python tests\updater_test.py       # update checks and downloads, against a local fake GitHub
 .\.venv\Scripts\python tests\update_apply_test.py  # the real update helper on a copy of dist\EaselApp
 ```

@@ -35,6 +35,7 @@ from .icons import app_icon, icon
 from .updater import UpdateChecker, current_version, install_root, launch_app_update, launch_installer
 from .panels import BrushPresetButton, BrushSettings, ColorPanel, HistoryPanel, LayersPanel, PathsPanel
 from .properties import PropertiesPanel
+from .sidebar import Sidebar
 from . import brushes
 
 TOOLS = {
@@ -695,9 +696,6 @@ class MainWindow(QMainWindow):
         rl.setContentsMargins(0, 0, 0, 0)
         rl.setSpacing(0)
         self.color_panel = ColorPanel(self.opts)
-        rl.addWidget(self.color_panel)
-        self.side_tabs = QTabWidget()
-        self.side_tabs.setDocumentMode(True)
         self.layers = LayersPanel()
         self.history = HistoryPanel()
         self.paths_panel = PathsPanel()
@@ -711,11 +709,14 @@ class MainWindow(QMainWindow):
             "mask_delete": self.act_mask_delete, "mask_reveal": self.act_mask_reveal,
             "image_size": self.act_image_size, "canvas_size": self.act_canvas_size, "trim": self.act_trim,
             "crop_sel": self.act_crop_sel, "rot_ccw": self.act_rot_ccw, "rot_cw": self.act_rot_cw})
-        self.side_tabs.addTab(self.layers, "Layers")
-        self.side_tabs.addTab(self.properties, "Properties")
-        self.side_tabs.addTab(self.paths_panel, "Paths")
-        self.side_tabs.addTab(self.history, "History")
-        rl.addWidget(self.side_tabs, 1)
+        # rows of tabs you can rearrange by dragging (see sidebar.py); the arrangement is remembered
+        self.sidebar = Sidebar([("color", "Color", self.color_panel), ("properties", "Properties", self.properties),
+                                ("layers", "Layers", self.layers), ("paths", "Paths", self.paths_panel),
+                                ("history", "History", self.history)])
+        self.sidebar.restore(self.settings.value("sidebar/layout", ""))
+        self.sidebar.layout_changed.connect(
+            lambda: self.settings.setValue("sidebar/layout", self.sidebar.to_json()))
+        rl.addWidget(self.sidebar, 1)
         right.setMinimumWidth(270)
         self.split = QSplitter(Qt.Horizontal)
         self.split.addWidget(self.stack)
@@ -848,14 +849,20 @@ class MainWindow(QMainWindow):
             f"QTabBar::close-button:hover {{ image:url({close_hover}); background:{t['hover']}; }}"
             f"QTabBar QToolButton {{ background:{t['chrome']}; border:none; }}")
         self.tabs.setStyleSheet(tabcss)
-        self.side_tabs.setStyleSheet(
+        self.sidebar.set_row_style(
             f"QTabWidget::pane {{ border:none; border-top:1px solid {t['border']}; }}"
             f"QTabBar {{ background:{t['panel']}; }}"
             f"QTabBar::tab {{ padding:7px 14px; background:transparent; border:none; color:{t['muted']};"
             " margin:4px 2px 0 2px; }"
-            f"QTabBar::tab:first {{ margin-left:10px; }}"
+            f"QTabBar::tab:first {{ margin-left:2px; }}"
             f"QTabBar::tab:selected {{ color:{t['text']}; border-bottom:2px solid {t['accent']}; }}"
-            f"QTabBar::tab:hover:!selected {{ color:{t['text']}; }}")
+            f"QTabBar::tab:hover:!selected {{ color:{t['text']}; }}"
+            f"QToolButton#rowGrip {{ color:{t['muted']}; border:none; padding:4px 2px 0 8px; font-size:14px; }}"
+            f"QToolButton#rowGrip:hover {{ color:{t['text']}; }}")
+        self.sidebar.split.setStyleSheet(
+            f"QSplitter::handle:vertical {{ background:{t['border']}; margin:2px 0; }}"
+            f"QSplitter::handle:vertical:hover {{ background:{t['accent']}; }}")
+        self.sidebar.marker.setStyleSheet(f"background:{t['accent']}; border-radius:2px;")
         self.palette.restyle()
         self.layers.restyle()
         self.paths_panel.restyle()
@@ -1682,6 +1689,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, e):
         if self._updating:  # unsaved work was already saved or discarded before the update started
             self.settings.setValue("geometry", self.saveGeometry())
+            self.settings.setValue("sidebar/layout", self.sidebar.to_json())
             self.recovery.close()
             e.accept()
             return
@@ -1689,6 +1697,7 @@ class MainWindow(QMainWindow):
             e.ignore()
             return
         self.settings.setValue("geometry", self.saveGeometry())
+        self.settings.setValue("sidebar/layout", self.sidebar.to_json())
         self.recovery.close()                         # closed properly: nothing to recover next time
         e.accept()
 
@@ -2002,7 +2011,7 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------ paths
     def _show_paths(self):
-        self.side_tabs.setCurrentWidget(self.paths_panel)
+        self.sidebar.show_panel("paths")
 
     @_need_doc
     def new_path(self):
