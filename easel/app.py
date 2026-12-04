@@ -29,7 +29,7 @@ from .adjustments import ADJUSTMENTS, INSTANT
 from . import adjustments as adjlib
 from . import recovery as reclib
 from . import shapes as shapelib
-from .chrome import FloatPanel, ToolGroupButton, icon_file
+from .chrome import FloatPanel, ToolGroupButton, WheelGuard, icon_file
 from .document import Document, mask_to_path, new_image, rect_path
 from .icons import app_icon, icon
 from .updater import UpdateChecker, current_version, install_root, launch_app_update, launch_installer
@@ -179,6 +179,9 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.settings = settings()
+        # the mouse wheel scrolls panels; it never changes a number box, slider or list it passes over
+        self.wheel_guard = WheelGuard(self)
+        QApplication.instance().installEventFilter(self.wheel_guard)
         self.opts = ToolOptions()
         self._load_tool_settings()
         self.brush_presets = brushes.PresetStore(self.settings)

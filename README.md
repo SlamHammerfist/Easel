@@ -56,6 +56,8 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
 - **No layer selected**: click below the layers in the Layers panel (or *Select → Deselect Layers*). Properties
   then shows the **canvas**: W and H change the canvas size, Flip and 90° turn the whole image, with Image Size,
   Canvas Size, Trim and Crop to Selection. Painting and layer commands wait until you click a layer
+- **Scrolling is safe**: the mouse wheel never changes a number box, slider or drop-down list it passes over;
+  it scrolls the panel instead. Type a value, drag the slider or use the arrows to change them
 
 **Layers**
 - Add, duplicate, delete, rename, drag to reorder, show/hide, opacity, lock transparent pixels
@@ -243,6 +245,7 @@ existing installs take the full installer instead.
 .\.venv\Scripts\python tests\liquify_test.py       # Filter > Liquify
 .\.venv\Scripts\python tests\properties_test.py    # the Properties panel
 .\.venv\Scripts\python tests\sidebar_test.py       # the customisable sidebar
+.\.venv\Scripts\python tests\wheel_test.py         # the mouse wheel scrolls panels, never changes inputs
 .\.venv\Scripts\python tests\updater_test.py       # update checks and downloads, against a local fake GitHub
 .\.venv\Scripts\python tests\update_apply_test.py  # the real update helper on a copy of dist\EaselApp
 ```

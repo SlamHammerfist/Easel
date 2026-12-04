@@ -3,9 +3,12 @@ floating palette."""
 import os
 import tempfile
 
-from PySide6.QtCore import QPoint, QRectF, QSize, Qt
+from PySide6.QtCore import QEvent, QObject, QPoint, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QPainter, QPolygon
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QMenu, QToolButton, QVBoxLayout
+from PySide6.QtWidgets import (
+    QAbstractScrollArea, QAbstractSlider, QAbstractSpinBox, QApplication, QComboBox, QFrame, QHBoxLayout, QMenu,
+    QScrollBar, QToolButton, QVBoxLayout,
+)
 
 from . import theme
 from .icons import glyph_pixmap, GLYPHS
@@ -134,3 +137,21 @@ def icon_file(name, color, size=32):
     if not os.path.exists(path):
         glyph_pixmap(chr(GLYPHS[name]), size, color).save(path)
     return path.replace("\\", "/")
+
+
+class WheelGuard(QObject):
+    """Stops the mouse wheel changing number boxes, sliders and drop-down lists by accident while scrolling past
+    them. The wheel goes to the panel they sit in instead, so that still scrolls. Install it on the application."""
+
+    def eventFilter(self, obj, e):
+        if e.type() == QEvent.Wheel and isinstance(obj, (QAbstractSpinBox, QComboBox, QAbstractSlider)) \
+                and not isinstance(obj, QScrollBar):
+            w = obj.parentWidget()
+            while w is not None and not isinstance(w, QAbstractScrollArea):
+                w = w.parentWidget()
+            if w is not None:
+                bar = w.verticalScrollBar()
+                if bar is not None and bar.isVisible():
+                    QApplication.sendEvent(bar, e)
+            return True
+        return False
