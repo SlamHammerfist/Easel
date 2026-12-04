@@ -80,9 +80,12 @@ o.set(size=8, hardness=1.0, opacity=1.0, symmetry="off")
 o.set_color(QColor("#000000"))
 win._build_options()
 settle()
-combo = win.opts_bar.findChild(QComboBox, "symmetry")
-check(combo is not None and combo.currentData() == "off", "the options bar has Symmetry, off to start")
-check(win.opts_bar.findChild(QPushButton, "sym_centre") is None, "no Centre button while it's off")
+btn = win.opts_bar.findChild(QPushButton, "symmetryButton")
+S = win.sym_settings
+check(btn is not None and btn.menu() is not None and btn.text() == "Symmetry: Off",
+      "the options bar has one Symmetry button (a drop-down), off to start")
+check(S.radios["off"].isChecked() and not S.centre.isEnabled() and not S.count.isEnabled(),
+      "its drop-down: Off chosen; Centre and the radial settings wait")
 
 # off: just the stroke
 stroke([(50, 50), (80, 60)])
@@ -91,9 +94,9 @@ check(dark(a, 60, 53) and not dark(a, 340, 53), "off: one stroke")
 reset()
 
 # left / right
-combo.setCurrentIndex(combo.findData("vertical"))
+S.radios["vertical"].setChecked(True)
 settle()
-check(o.symmetry == "vertical", "Left ↔ Right")
+check(o.symmetry == "vertical" and btn.text() == "Symmetry: ↔" and S.centre.isEnabled(), "Left ↔ Right")
 stroke([(50, 50), (80, 60)])
 a = pix()
 check(dark(a, 60, 53) and dark(a, 400 - 60, 53), "a stroke on the left is mirrored on the right")
@@ -117,11 +120,13 @@ check(all(dark(a, x, y) for x, y in ((60, 53), (340, 53), (60, 247), (340, 247))
 reset()
 
 # radial
-o.set(symmetry="radial", sym_count=6, sym_mirror=False)
-win._build_options()
+S.radios["radial"].setChecked(True)
+S.count.setValue(6)
+S.mirror.setChecked(False)
 settle()
-check(win.opts_bar.findChild(QSpinBox, "sym_count").value() == 6 and
-      win.opts_bar.findChild(QCheckBox, "sym_mirror") is not None, "Radial shows how many times and Mirror")
+check(o.symmetry == "radial" and o.sym_count == 6 and S.count.isEnabled() and S.mirror.isEnabled(),
+      "Radial: how many times round, and Mirror")
+check(btn.text() == "Symmetry: Radial × 6", "the button says so")
 c = QPointF(200, 150)
 stroke([(200, 60), (200, 62)])            # a dot 90 px above the centre
 a = pix()
@@ -217,7 +222,7 @@ check(v.sym_centre() == QPointF(200, 150), "Shift puts it in the middle")
 v.set_sym_centre(QPointF(100, 100))
 win._build_options()
 settle()
-win.opts_bar.findChild(QPushButton, "sym_centre").click()
+win.sym_settings.centre.click()
 settle()
 check(v.sym_centre() == QPointF(200, 150), "Centre puts it back in the middle")
 v.set_sym_centre(QPointF(100, 75))
@@ -241,6 +246,26 @@ settle()
 g2 = v.viewport().grab().toImage()
 px2 = g2.pixelColor(int(cx.x() * g2.devicePixelRatio()), int(cx.y() * g2.devicePixelRatio()))
 check(px != px2, "the axis line shows on the canvas while symmetry is on")
+
+# the options bar stays compact: symmetry is one button whatever the mode, and the hint gives way
+from easel.chrome import HintLabel
+for tool in ("brush", "pencil", "eraser"):
+    win.set_tool(tool)
+    widths = {}
+    for sym in ("off", "radial"):
+        o.set(symmetry=sym, sym_count=12, sym_mirror=True)
+        win._build_options()
+        settle()
+        widths[sym] = win.opts_bar.sizeHint().width()
+    check(widths["radial"] - widths["off"] < 150, f"{tool}: Radial adds only a little to the bar "
+                                                 f"({widths['radial'] - widths['off']} px)")
+    hints = win.opts_bar.findChildren(HintLabel)
+    check(hints and all(h.sizeHint().width() <= 60 for h in hints), f"{tool}: the hint never pushes controls out")
+o.set(symmetry="off")
+h = HintLabel("A long piece of help text that would not fit in a small space at all", "More.")
+h.resize(80, 20)
+check(h.shown_text().endswith("…") and "More." in h.toolTip() and h.text() in h.toolTip(),
+      "a hint too long for its room ends in … and shows in full on hover")
 
 print(f"OK {passed} checks" if not failed else f"{passed}/{passed + failed} passed", flush=True)
 os._exit(1 if failed else 0)

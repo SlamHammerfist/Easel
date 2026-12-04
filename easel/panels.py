@@ -1321,3 +1321,81 @@ class BrushPresetButton(QPushButton):
             for p in self.store.user:
                 sub.addAction(p["name"]).triggered.connect(
                     lambda c=False, n=p["name"], fn=fn: fn(self.store, n, self.window()))
+
+
+# ------------------------------------------------------------ symmetry
+SYM_CHOICES = (("off", "Off", "Off"), ("vertical", "Left ↔ Right", "↔"), ("horizontal", "Top ↕ Bottom", "↕"),
+               ("both", "Both (4 ways)", "↔ ↕"), ("radial", "Radial", "Radial"))
+
+
+class SymmetrySettings(QWidget):
+    """The Symmetry drop-down for the Brush, Pencil and Eraser: the mode, how many times round (radial),
+    Mirror, and a button to put the axes back in the middle."""
+    changed = Signal()
+
+    def __init__(self, opts, recentre, parent=None):
+        super().__init__(parent)
+        from PySide6.QtWidgets import QButtonGroup, QRadioButton
+        self.opts = opts
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(4)
+        title = QLabel("Symmetry")
+        title.setObjectName("sectionTitle")
+        lay.addWidget(title)
+        self.group = QButtonGroup(self)
+        self.radios = {}
+        for key, text, _ in SYM_CHOICES:
+            r = QRadioButton(text)
+            r.setObjectName("sym_" + key)
+            r.setChecked(opts.symmetry == key)
+            self.group.addButton(r)
+            self.radios[key] = r
+            r.toggled.connect(lambda on, k=key: on and self._set(symmetry=k))
+            lay.addWidget(r)
+        row = QHBoxLayout()
+        row.setContentsMargins(22, 0, 0, 0)
+        self.count = QSpinBox()
+        self.count.setObjectName("sym_count")
+        self.count.setRange(2, 32)
+        self.count.setValue(int(opts.sym_count))
+        self.count.setPrefix("× ")
+        self.count.setToolTip("How many times round the centre")
+        self.count.valueChanged.connect(lambda v: self._set(sym_count=v))
+        row.addWidget(self.count)
+        self.mirror = QCheckBox("Mirror")
+        self.mirror.setObjectName("sym_mirror")
+        self.mirror.setChecked(opts.sym_mirror)
+        self.mirror.setToolTip("Mirror each copy too, like a kaleidoscope")
+        self.mirror.toggled.connect(lambda v: self._set(sym_mirror=v))
+        row.addWidget(self.mirror)
+        row.addStretch(1)
+        lay.addLayout(row)
+        self.centre = QPushButton("Centre the Axes")
+        self.centre.setObjectName("sym_centre")
+        self.centre.setToolTip("Put the axes back in the middle of the canvas (or Shift+drag the handle)")
+        self.centre.clicked.connect(recentre)
+        lay.addWidget(self.centre)
+        note = QLabel("Drag the round handle on the canvas\nto move the axes.")
+        note.setObjectName("mutedLabel")
+        lay.addWidget(note)
+        self._sync()
+
+    def _set(self, **kw):
+        self.opts.set(**kw)
+        self._sync()
+        self.changed.emit()
+
+    def _sync(self):
+        radial = self.opts.symmetry == "radial"
+        self.count.setEnabled(radial)
+        self.mirror.setEnabled(radial)
+        self.centre.setEnabled(self.opts.symmetry != "off")
+
+    def summary(self):
+        """The button's text: 'Symmetry: Off', 'Symmetry: ↔', 'Symmetry: Radial × 6'…"""
+        o = self.opts
+        short = dict((k, s) for k, _, s in SYM_CHOICES).get(o.symmetry, "Off")
+        if o.symmetry == "radial":
+            short += f" × {int(o.sym_count)}"
+        return "Symmetry: " + short

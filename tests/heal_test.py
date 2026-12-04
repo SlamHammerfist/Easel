@@ -215,7 +215,7 @@ app.processEvents()
 app.processEvents()
 datas = {c.itemData(i) for c in win.opts_bar.findChildren(QComboBox) for i in range(c.count())}
 check({"continuous", "once", "contiguous", "discontiguous"} <= datas, "background eraser bar has its menus")
-check(any(c.text() == "Protect foreground colour" for c in win.opts_bar.findChildren(QCheckBox)), "protect box")
+check(any(c.text() == "Protect colour" for c in win.opts_bar.findChildren(QCheckBox)), "protect box")
 win.set_tool("magic_eraser")
 app.processEvents()
 app.processEvents()

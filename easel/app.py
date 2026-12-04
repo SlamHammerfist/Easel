@@ -31,11 +31,12 @@ from . import recovery as reclib
 from . import shapes as shapelib
 from . import warp as warplib
 from .swatches import SwatchesPanel, SwatchStore
-from .chrome import FloatPanel, ToolGroupButton, WheelGuard, icon_file
+from .chrome import FloatPanel, HintLabel, ToolGroupButton, WheelGuard, icon_file
 from .document import Document, mask_to_path, new_image, rect_path
 from .icons import app_icon, icon
 from .updater import UpdateChecker, current_version, install_root, launch_app_update, launch_installer
-from .panels import BrushPresetButton, BrushSettings, ColorPanel, HistoryPanel, LayersPanel, PathsPanel
+from .panels import BrushPresetButton, BrushSettings, ColorPanel, HistoryPanel, LayersPanel, PathsPanel, \
+    SymmetrySettings
 from .properties import PropertiesPanel
 from .sidebar import Sidebar
 from . import brushes
@@ -1034,12 +1035,11 @@ class MainWindow(QMainWindow):
                 rb.clicked.connect(lambda: self.view and self.view.reset_warp())
                 bar.addWidget(rb)
                 bar.addSeparator()
-                l = QLabel("Drag points or the picture · a corner brings its handles (Alt: alone)")
-                l.setToolTip("Drag any of the 16 points, or the picture between them, to bend it. Dragging a "
-                             "corner moves its handles too; hold Alt to move the corner alone.\nArrow keys "
-                             "nudge. Enter or double-click applies, Esc cancels.")
-                l.setObjectName("mutedLabel")
-                bar.addWidget(l)
+                bar.addWidget(HintLabel(
+                    "Drag points or the picture · a corner brings its handles (Alt: alone)",
+                    "Drag any of the 16 points, or the picture between them, to bend it. Dragging a corner moves "
+                    "its handles too; hold Alt to move the corner alone.\nArrow keys nudge. Enter or double-click "
+                    "applies, Esc cancels."))
                 return
             lock = QCheckBox("Keep proportions")
             lock.setToolTip("Width and height resize together, from corners and edges.\n"
@@ -1060,14 +1060,12 @@ class MainWindow(QMainWindow):
                 tb.clicked.connect(fn)
                 bar.addWidget(tb)
             bar.addSeparator()
-            l = QLabel("Shift: switch proportions / 15° steps · Alt: from the centre · Ctrl: distort / skew")
-            l.setToolTip("Drag a corner or edge to resize, outside the box to rotate, inside to move; arrow keys "
-                         "nudge.\nShift switches Keep proportions for that drag (and rotates in 15° steps), "
-                         "Alt resizes from the "
-                         "centre, Ctrl+drag a corner distorts and an edge skews.\nEnter or double-click applies, "
-                         "Esc cancels.")
-            l.setObjectName("mutedLabel")
-            bar.addWidget(l)
+            bar.addWidget(HintLabel(
+                "Shift: switch proportions / 15° steps · Alt: from the centre · Ctrl: distort / skew",
+                "Drag a corner or edge to resize, outside the box to rotate, inside to move; arrow keys nudge.\n"
+                "Shift switches Keep proportions for that drag (and rotates in 15° steps), Alt resizes from the "
+                "centre, Ctrl+drag a corner distorts and an edge skews.\nEnter or double-click applies, Esc "
+                "cancels."))
             return
 
         def spin(label, lo, hi, val, suffix, fn, width=78, slider=False):
@@ -1089,16 +1087,16 @@ class MainWindow(QMainWindow):
                 bar.addWidget(sl)
             return s
 
-        def check(label, val, fn):
+        def check(label, val, fn, tip=None):
             c = QCheckBox(label)
             c.setChecked(val)
+            if tip:
+                c.setToolTip(tip)
             c.toggled.connect(fn)
             bar.addWidget(c)
 
         def hint(text):
-            l = QLabel(text)
-            l.setObjectName("mutedLabel")
-            bar.addWidget(l)
+            bar.addWidget(HintLabel(text))
 
         def sel_modes():
             bar.addWidget(QLabel("Mode"))
@@ -1152,7 +1150,8 @@ class MainWindow(QMainWindow):
                 combo("Limits", (("contiguous", "Contiguous"), ("discontiguous", "Discontiguous")), o.bg_limits,
                       "bg_limits", "Contiguous: only matching areas touching the brush centre.\n"
                                    "Discontiguous: every matching pixel under the brush.")
-                check("Protect foreground colour", o.protect_fg, lambda v: o.set(protect_fg=v))
+                check("Protect colour", o.protect_fg, lambda v: o.set(protect_fg=v),
+                      "Protect the foreground colour: never erase pixels that match it")
                 return
             if tool in STRENGTH_TOOLS:
                 spin("Strength", 1, 100, o.strength * 100, "%", lambda v: o.set(strength=v / 100))
@@ -1309,44 +1308,28 @@ class MainWindow(QMainWindow):
             hint("Hold Space for the hand anywhere; Ctrl+wheel zooms.")
 
     def _symmetry_options(self, bar):
-        """Brush, Pencil and Eraser: paint mirrored (or round in a circle) as you go."""
-        o = self.opts
-        bar.addSeparator()
-        bar.addWidget(QLabel("Symmetry"))
-        c = QComboBox()
-        c.setObjectName("symmetry")
-        for key, text in (("off", "Off"), ("vertical", "Left ↔ Right"), ("horizontal", "Top ↕ Bottom"),
-                          ("both", "Both (4 ways)"), ("radial", "Radial")):
-            c.addItem(text, key)
-        c.setCurrentIndex(max(0, c.findData(o.symmetry)))
-        c.setToolTip("Mirror each stroke as you paint.\nDrag the round handle on the canvas to move the axes "
+        """Brush, Pencil and Eraser: one button whose drop-down sets the symmetry (see SymmetrySettings)."""
+        b = QPushButton()
+        b.setObjectName("symmetryButton")
+        b.setToolTip("Mirror each stroke as you paint.\nDrag the round handle on the canvas to move the axes "
                      "(Shift: back to the middle).")
-        c.currentIndexChanged.connect(lambda i, c=c: (o.set(symmetry=c.currentData()),
-                                                      QTimer.singleShot(0, self._build_options)))
-        bar.addWidget(c)
-        if o.symmetry == "radial":
-            s = QSpinBox()
-            s.setObjectName("sym_count")
-            s.setRange(2, 32)
-            s.setValue(int(o.sym_count))
-            s.setPrefix("× ")
-            s.setFixedWidth(64)
-            s.setToolTip("How many times round the centre")
-            s.valueChanged.connect(lambda v: o.set(sym_count=v))
-            bar.addWidget(s)
-            m = QCheckBox("Mirror")
-            m.setObjectName("sym_mirror")
-            m.setChecked(o.sym_mirror)
-            m.setToolTip("Mirror each copy too, like a kaleidoscope")
-            m.toggled.connect(lambda v: o.set(sym_mirror=v))
-            bar.addWidget(m)
-        if o.symmetry != "off":
-            b = QPushButton("Centre")
-            b.setObjectName("sym_centre")
-            b.setToolTip("Put the axes back in the middle of the canvas")
-            b.clicked.connect(lambda: self.view and self.view.set_sym_centre(
-                QPointF(self.doc.width / 2, self.doc.height / 2)))
-            bar.addWidget(b)
+        m = QMenu(b)
+        self.sym_settings = SymmetrySettings(self.opts, lambda: self.view and self.view.set_sym_centre(
+            QPointF(self.doc.width / 2, self.doc.height / 2)))
+        wa = QWidgetAction(m)
+        wa.setDefaultWidget(self.sym_settings)
+        m.addAction(wa)
+        b.setMenu(m)
+        settings = self.sym_settings
+
+        def label():
+            try:
+                b.setText(settings.summary())
+            except RuntimeError:        # the bar was rebuilt
+                pass
+        settings.changed.connect(label)
+        label()
+        bar.addWidget(b)
 
     def _crop_state(self, on):
         if self.tool == "crop" and hasattr(self, "_crop_buttons"):
@@ -2733,10 +2716,8 @@ class MainWindow(QMainWindow):
             bar.addWidget(ok)
             bar.addWidget(cancel)
         else:
-            l = QLabel("Click to add text, or click text to edit it." if where == "new"
-                       else "Changes apply to the selected text layer. Click its text to type.")
-            l.setObjectName("mutedLabel")
-            bar.addWidget(l)
+            bar.addWidget(HintLabel("Click to add text, or click text to edit it." if where == "new"
+                                    else "Changes apply to the selected text layer. Click its text to type."))
 
     # ------------------------------------------------------------ view
     def toggle_grid(self):

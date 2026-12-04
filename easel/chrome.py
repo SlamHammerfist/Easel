@@ -6,8 +6,8 @@ import tempfile
 from PySide6.QtCore import QEvent, QObject, QPoint, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QPainter, QPolygon
 from PySide6.QtWidgets import (
-    QAbstractScrollArea, QAbstractSlider, QAbstractSpinBox, QApplication, QComboBox, QFrame, QHBoxLayout, QMenu,
-    QScrollBar, QToolButton, QVBoxLayout,
+    QAbstractScrollArea, QAbstractSlider, QAbstractSpinBox, QApplication, QComboBox, QFrame, QHBoxLayout, QLabel,
+    QMenu, QScrollBar, QSizePolicy, QToolButton, QVBoxLayout,
 )
 
 from . import theme
@@ -155,3 +155,31 @@ class WheelGuard(QObject):
                     QApplication.sendEvent(bar, e)
             return True
         return False
+
+
+class HintLabel(QLabel):
+    """Grey help text for the end of the options bar. It takes whatever room the controls leave and shortens
+    itself with "…" rather than pushing them out of sight; hovering shows all of it."""
+
+    def __init__(self, text, tip=None):
+        super().__init__(text)
+        self.setObjectName("mutedLabel")
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self.setToolTip(text + ("\n\n" + tip if tip else ""))
+
+    def sizeHint(self):
+        h = super().sizeHint()
+        return QSize(min(h.width(), 60), h.height())
+
+    def minimumSizeHint(self):
+        return QSize(0, super().minimumSizeHint().height())
+
+    def shown_text(self):
+        return self.fontMetrics().elidedText(self.text(), Qt.ElideRight, max(0, self.contentsRect().width()))
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setPen(self.palette().color(self.foregroundRole()))
+        p.setFont(self.font())
+        p.drawText(self.contentsRect(), int(Qt.AlignLeft | Qt.AlignVCenter), self.shown_text())
+        p.end()

@@ -127,7 +127,7 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
   pointer, at its size on screen (flat tips show their shape), instead of crosshairs
 - **Alt + mouse wheel** over the canvas changes the brush size (about 10% a notch) for the painting tools;
   Ctrl + wheel zooms
-- **Symmetry** (options bar, Brush, Pencil and Eraser): paint mirrored Left ↔ Right, Top ↕ Bottom, both ways
+- **Symmetry** (the options bar's *Symmetry* drop-down, Brush, Pencil and Eraser): paint mirrored Left ↔ Right, Top ↕ Bottom, both ways
   at once, or **Radial** (2–32 times round a centre, with *Mirror* for a kaleidoscope). Dashed lines show the
   axes; drag the round handle where they meet to move them (it snaps to the middle; Shift or *Centre* puts it
   back). Each stroke and its copies are one undo step
