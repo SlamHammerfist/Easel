@@ -49,12 +49,13 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
   onto a panel to give it a new row above or below. Drag a row's ⠿ grip to move the whole row, and the lines
   between rows to resize them. Right-click a tab (or click the grip) for the same moves and *Reset Sidebar
   Layout*. The arrangement is remembered
-- **Properties panel**: shows what the current layer is (pixel, text, group, adjustment) and
-  its contents' width, height and position. Type new values to resize (keeping proportions, or not) or move it,
-  type an angle to rotate it, or use Flip H / Flip V / 90°. **Align** lines it up with the canvas, or with the
-  selection if there is one. **Quick actions** suit the layer (Free Transform, Select Pixels, Layer Style,
-  Liquify, Edit Text, Rasterize, Edit Adjustment, Ungroup, mask commands), plus Image Size, Canvas Size, Trim,
-  Crop to Selection and Rotate for the canvas
+- **Properties panel**: one **Transform** section for the selected layer: width, height and position (type
+  new values to resize, keeping proportions or not, or move it), an angle to rotate it, Flip H / Flip V / 90°,
+  and **Align** to the canvas (or the selection). A few **quick actions** suit the layer (Free Transform, Select
+  Pixels, Layer Style, Liquify, Edit Text, Rasterize, Edit Adjustment, Ungroup, Add / Edit / Delete Mask)
+- **No layer selected**: click below the layers in the Layers panel (or *Select → Deselect Layers*). Properties
+  then shows the **canvas**: W and H change the canvas size, Flip and 90° turn the whole image, with Image Size,
+  Canvas Size, Trim and Crop to Selection. Painting and layer commands wait until you click a layer
 
 **Layers**
 - Add, duplicate, delete, rename, drag to reorder, show/hide, opacity, lock transparent pixels

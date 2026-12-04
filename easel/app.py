@@ -275,6 +275,9 @@ class MainWindow(QMainWindow):
         def wrapper(self, *a, **kw):
             if self.doc is None:
                 return
+            if not self.doc.layer_selected:
+                self.no_layer_hint()
+                return
             if self.doc.layer.is_group:
                 self.group_hint()
                 return
@@ -301,6 +304,9 @@ class MainWindow(QMainWindow):
             b = d.clip_base(i)
             self.hint(f"“{l.name}” now shows only where “{d.layers[b].name}” has pixels. "
                       "Alt+click it again (or Ctrl+Alt+G) to release it.")
+
+    def no_layer_hint(self):
+        self.hint("No layer is selected. Click a layer in the Layers panel to work on it.")
 
     def group_hint(self):
         self.hint(f"“{self.doc.layer.name}” is a group. Choose one of its layers to change pixels.")
@@ -405,6 +411,8 @@ class MainWindow(QMainWindow):
         self.act_color_range = A("&Color Range…", self.color_range)
         self.act_sel_inv = A("&Inverse", lambda: self.doc and self.doc.invert_selection(), "Ctrl+Shift+I")
         self.act_sel_opaque = A("Select Layer &Pixels", self.select_opaque)
+        self.act_deselect_layers = A("Deselect &Layers", lambda: self.doc and (
+            self.layers._settle(), self.doc.deselect_layers()))
         self.act_sel_grow = A("&Grow…", lambda: self.modify_selection(True))
         self.act_sel_shrink = A("&Shrink…", lambda: self.modify_selection(False))
         self.act_sel_feather = A("&Feather…", self.feather_selection, "Shift+F6")
@@ -564,6 +572,7 @@ class MainWindow(QMainWindow):
         s.addActions([self.act_sel_all, self.act_deselect, self.act_sel_inv])
         s.addSeparator()
         s.addAction(self.act_sel_opaque)
+        s.addAction(self.act_deselect_layers)
         s.addAction(self.act_color_range)
         mod = s.addMenu("&Modify")
         mod.addActions([self.act_sel_grow, self.act_sel_shrink, self.act_sel_feather])
@@ -1412,6 +1421,21 @@ class MainWindow(QMainWindow):
                 a.setEnabled(has_mask and not adj)
             self.act_mask_disable.setChecked(has_mask and not d.layer.mask_enabled)
             self._update_path_actions()
+            self.act_deselect_layers.setEnabled(d.layer_selected)
+            if not d.layer_selected:
+                # nothing to act on until a layer is chosen (Free Transform of a path still works)
+                for a in (self.act_dup_layer, self.act_delete_layer, self.act_merge_down, self.act_rename_layer,
+                          self.act_raise, self.act_lower, self.act_group, self.act_ungroup, self.act_clip,
+                          self.act_numeric_transform, self.act_layer_flip_h, self.act_layer_flip_v,
+                          self.act_layer_rot_cw, self.act_layer_rot_ccw, self.act_lock_layer, self.act_edit_text,
+                          self.act_rasterize_text, self.act_layer_style, self.act_edit_adjust, self.act_clear_style,
+                          self.act_mask_reveal, self.act_mask_hide, self.act_mask_edit, self.act_mask_disable,
+                          self.act_mask_apply, self.act_mask_delete, self.act_mask_select, self.act_layer_from_sel,
+                          self.act_liquify, self.act_clear, self.act_fill_fg, self.act_fill_bg, self.act_caf,
+                          self.act_stroke, self.act_cut, self.act_sel_opaque, *self.adjust_actions.values()):
+                    a.setEnabled(False)
+                if not (self.view is not None and self.view.transforming_path()):
+                    self.act_transform.setEnabled(False)
         for a in self.theme_actions.values():
             a.setEnabled(True)
 
@@ -1913,6 +1937,9 @@ class MainWindow(QMainWindow):
         active layer. In the Layers panel it always deletes the layer. The last layer can't be deleted,
         so it is cleared instead."""
         d = self.doc
+        if not d.layer_selected:
+            self.no_layer_hint()
+            return
         f = QApplication.focusWidget()
         in_layers = f is not None and (f is self.layers or self.layers.isAncestorOf(f))
         if in_layers:
@@ -2152,6 +2179,9 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ adjustments & filters
     def _filter_target(self):
         d = self.doc
+        if not d.layer_selected:
+            self.no_layer_hint()
+            return None
         if d.layer.is_group:
             self.group_hint()
             return None
@@ -2326,6 +2356,9 @@ class MainWindow(QMainWindow):
         """Ctrl+T: the layer's pixels, or with a path tool, the active path (or its selected points)."""
         v = self.view
         if v is None:
+            return
+        if not v.transforming_path() and not self.doc.layer_selected:
+            self.no_layer_hint()
             return
         if not v.transforming_path() and self.doc.layer.is_group:
             self.group_hint()

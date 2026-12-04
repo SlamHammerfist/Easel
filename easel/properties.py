@@ -1,10 +1,15 @@
-"""The Properties panel: what the current layer is, its size and position (editable), flip / rotate / align,
-quick actions that suit it, and the canvas."""
+"""The Properties panel.
+
+With a layer selected: what kind of layer it is, one Transform section (size, position, rotate, flip, align)
+and a few quick actions that suit it. With no layer selected (click below the layers in the Layers panel, or
+Select > Deselect Layers): the canvas, with the same Transform section working on the whole image (canvas size,
+flip, rotate) and the image commands.
+"""
 from PySide6.QtCore import QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QTransform
 from PySide6.QtWidgets import (
-    QCheckBox, QDoubleSpinBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy,
-    QSpinBox, QVBoxLayout, QWidget,
+    QCheckBox, QDoubleSpinBox, QFrame, QGridLayout, QLabel, QPushButton, QScrollArea, QSizePolicy, QSpinBox,
+    QVBoxLayout, QWidget,
 )
 
 from . import adjustments as adjlib
@@ -12,17 +17,17 @@ from . import adjustments as adjlib
 # quick actions for each kind of layer: (action key, button text)
 QUICK = {
     "pixel": [("transform", "Free Transform"), ("sel_opaque", "Select Pixels"), ("layer_style", "Layer Style…"),
-              ("liquify", "Liquify…"), ("dup_layer", "Duplicate"), ("clip", "Clipping Mask")],
-    "text": [("edit_text", "Edit Text…"), ("transform", "Free Transform"), ("rasterize_text", "Rasterize"),
-             ("layer_style", "Layer Style…"), ("sel_opaque", "Select Pixels"), ("dup_layer", "Duplicate")],
-    "adjust": [("edit_adjust", "Edit Adjustment…"), ("clip", "Clipping Mask"), ("dup_layer", "Duplicate")],
-    "group": [("ungroup", "Ungroup"), ("dup_layer", "Duplicate"), ("layer_style", "Layer Style…")],
+              ("liquify", "Liquify…")],
+    "text": [("edit_text", "Edit Text…"), ("rasterize_text", "Rasterize"), ("transform", "Free Transform"),
+             ("layer_style", "Layer Style…")],
+    "adjust": [("edit_adjust", "Edit Adjustment…"), ("mask_select", "Load Mask")],
+    "group": [("ungroup", "Ungroup"), ("layer_style", "Layer Style…")],
 }
-MASK_QUICK = [("mask_edit", "Edit Mask"), ("mask_disable", "Disable"), ("mask_select", "Load Selection"),
-              ("mask_apply", "Apply"), ("mask_delete", "Delete")]
-NO_MASK_QUICK = [("mask_reveal", "Add Mask")]
+# a pixel or text layer's mask: one button to add it, or two to work with it
+MASK_ADD = [("mask_reveal", "Add Mask")]
+MASK_HAS = [("mask_edit", "Edit Mask"), ("mask_delete", "Delete Mask")]
 CANVAS_QUICK = [("image_size", "Image Size…"), ("canvas_size", "Canvas Size…"), ("trim", "Trim"),
-                ("crop_sel", "Crop to Selection"), ("rot_ccw", "Rotate 90° Left"), ("rot_cw", "Rotate 90° Right")]
+                ("crop_sel", "Crop to Selection")]
 
 
 def layer_kind(l):
@@ -36,7 +41,7 @@ def layer_kind(l):
 
 
 class PropertiesPanel(QScrollArea):
-    """Rebuilt when the current layer changes kind; otherwise its numbers just follow the layer."""
+    """Rebuilt when what it shows changes kind; otherwise its numbers just follow the layer or canvas."""
 
     def __init__(self, actions=None, parent=None):
         super().__init__(parent)
@@ -45,6 +50,8 @@ class PropertiesPanel(QScrollArea):
         self._sig = None
         self.bounds = None
         self.fields = {}
+        self.buttons = {}
+        self.canvas_mode = False
         self.setWidgetResizable(True)
         self.setFrameShape(QFrame.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -78,6 +85,8 @@ class PropertiesPanel(QScrollArea):
         d = self.doc
         if d is None:
             return None
+        if not d.layer_selected:
+            return (id(d), "canvas")
         l = d.layer
         return (id(d), l.uid, layer_kind(l), l.mask is not None, l.editing_mask and l.adjust is None,
                 l.adjust["kind"] if l.adjust else None)
@@ -99,52 +108,38 @@ class PropertiesPanel(QScrollArea):
         self.fields = {}
         self.buttons = {}
         self.lay = lay
+        self.empty_note = None
         d = self.doc
+        self.canvas_mode = d is not None and not d.layer_selected
         if d is None:
-            note = QLabel("Open or create an image to see its properties.")
-            note.setObjectName("mutedLabel")
-            note.setWordWrap(True)
-            lay.addWidget(note)
-            lay.addStretch(1)
-            self.setWidget(body)
-            if old is not None:
-                old.deleteLater()
-            return
-        l = d.layer
-        kind = layer_kind(l)
-        title = {"pixel": "Pixel Layer", "text": "Text Layer", "group": "Group",
-                 "adjust": "Adjustment Layer"}[kind]
-        if kind == "adjust":
-            title += ": " + adjlib.LAYER_KINDS.get(l.adjust["kind"], l.adjust["kind"])
-        head = QLabel(title)
-        head.setObjectName("propertiesTitle")
-        f = head.font()
-        f.setBold(True)
-        f.setPointSizeF(f.pointSizeF() * 1.1)
-        head.setFont(f)
-        lay.addWidget(head)
-        self.name_label = QLabel()
-        self.name_label.setObjectName("mutedLabel")
-        lay.addWidget(self.name_label)
-
-        if kind != "adjust":
+            self._note("Open or create an image to see its properties.")
+        elif self.canvas_mode:
+            self._head("Canvas")
+            self._note("No layer is selected. Click a layer to see its properties.")
             self._section("Transform")
-            if l.editing_mask:
-                self._note("You're editing the layer mask. Click the layer's thumbnail in the Layers panel to "
-                           "transform its pixels.")
-            else:
-                self._transform_section()
-                self._section("Align")
-                self._align_section()
-        self._section("Quick Actions")
-        self._quick(QUICK[kind])
-        if kind != "group":
-            self._section("Layer Mask")
-            self._quick(MASK_QUICK if l.mask is not None else NO_MASK_QUICK)
-        self._section("Canvas")
-        self.canvas_label = QLabel()
-        lay.addWidget(self.canvas_label)
-        self._quick(CANVAS_QUICK)
+            self._transform_section(canvas=True)
+            self._section("Quick Actions")
+            self._quick(CANVAS_QUICK)
+        else:
+            l = d.layer
+            kind = layer_kind(l)
+            title = {"pixel": "Pixel Layer", "text": "Text Layer", "group": "Group",
+                     "adjust": "Adjustment Layer"}[kind]
+            if kind == "adjust":
+                title += ": " + adjlib.LAYER_KINDS.get(l.adjust["kind"], l.adjust["kind"])
+            self._head(title)
+            if kind != "adjust":
+                self._section("Transform")
+                if l.editing_mask:
+                    self._note("You're editing the layer mask. Click the layer's thumbnail in the Layers panel to "
+                               "transform its pixels.")
+                else:
+                    self._transform_section(canvas=False)
+            self._section("Quick Actions")
+            items = list(QUICK[kind])
+            if kind in ("pixel", "text"):
+                items += MASK_HAS if l.mask is not None else MASK_ADD
+            self._quick(items)
         lay.addStretch(1)
         # buttons and boxes share the column's width instead of insisting on their text width (no sideways
         # scrolling in a narrow side panel)
@@ -156,6 +151,18 @@ class PropertiesPanel(QScrollArea):
         self.setWidget(body)
         if old is not None:
             old.deleteLater()
+
+    def _head(self, title):
+        head = QLabel(title)
+        head.setObjectName("propertiesTitle")
+        f = head.font()
+        f.setBold(True)
+        f.setPointSizeF(f.pointSizeF() * 1.1)
+        head.setFont(f)
+        self.lay.addWidget(head)
+        self.name_label = QLabel()
+        self.name_label.setObjectName("mutedLabel")
+        self.lay.addWidget(self.name_label)
 
     def _section(self, text):
         line = QFrame()
@@ -176,7 +183,7 @@ class PropertiesPanel(QScrollArea):
         self.lay.addWidget(n)
         return n
 
-    def _spin(self, key, prefix, tip, lo=-30000, hi=30000, suffix=" px", fn=None):
+    def _spin(self, key, prefix, tip, lo=-30000, hi=30000, suffix=" px"):
         sp = QSpinBox()
         sp.setRange(lo, hi)
         sp.setPrefix(prefix)
@@ -184,7 +191,7 @@ class PropertiesPanel(QScrollArea):
         sp.setKeyboardTracking(False)        # act on Enter or leaving the box, not every keystroke
         sp.setToolTip(tip)
         sp.setObjectName("prop_" + key)
-        sp.valueChanged.connect(fn or (lambda v, k=key: self._edit(k, v)))
+        sp.valueChanged.connect(lambda v, k=key: self._edit(k, v))
         self.fields[key] = sp
         return sp
 
@@ -196,52 +203,59 @@ class PropertiesPanel(QScrollArea):
         self.buttons[key] = b
         return b
 
-    def _transform_section(self):
+    def _transform_section(self, canvas):
+        """Size and position, rotate, flip and align: for the layer, or for the whole image."""
+        what = "the canvas" if canvas else "the layer's contents"
         g = QGridLayout()
         g.setHorizontalSpacing(6)
         g.setVerticalSpacing(4)
-        g.addWidget(self._spin("w", "W ", "Width of the layer's contents", 1), 0, 0)
-        g.addWidget(self._spin("h", "H ", "Height of the layer's contents", 1), 0, 1)
+        g.addWidget(self._spin("w", "W ", f"Width of {what}", 1), 0, 0)
+        g.addWidget(self._spin("h", "H ", f"Height of {what}", 1), 0, 1)
         self.link = QCheckBox("Keep proportions")
         self.link.setObjectName("prop_link")
         self.link.setChecked(True)
         self.link.setToolTip("Change the width and height together")
         g.addWidget(self.link, 1, 0, 1, 2)
-        g.addWidget(self._spin("x", "X ", "Left edge of the layer's contents"), 2, 0)
-        g.addWidget(self._spin("y", "Y ", "Top edge of the layer's contents"), 2, 1)
-        ang = QDoubleSpinBox()
-        ang.setRange(-360, 360)
-        ang.setDecimals(1)
-        ang.setPrefix("Rotate ")
-        ang.setSuffix("°")
-        ang.setKeyboardTracking(False)
-        ang.setObjectName("prop_angle")
-        ang.setToolTip("Type an angle and press Enter to turn the layer about its centre (positive is clockwise)")
-        ang.valueChanged.connect(self._rotate_typed)
-        self.fields["angle"] = ang
-        g.addWidget(ang, 3, 0, 1, 2)
+        row = 2
+        if not canvas:
+            g.addWidget(self._spin("x", "X ", "Left edge of the layer's contents"), 2, 0)
+            g.addWidget(self._spin("y", "Y ", "Top edge of the layer's contents"), 2, 1)
+            ang = QDoubleSpinBox()
+            ang.setRange(-360, 360)
+            ang.setDecimals(1)
+            ang.setPrefix("Rotate ")
+            ang.setSuffix("°")
+            ang.setKeyboardTracking(False)
+            ang.setObjectName("prop_angle")
+            ang.setToolTip("Type an angle and press Enter to turn the layer about its centre (positive is clockwise)")
+            ang.valueChanged.connect(self._rotate_typed)
+            self.fields["angle"] = ang
+            g.addWidget(ang, 3, 0, 1, 2)
+            row = 4
         self.lay.addLayout(g)
-        row = QGridLayout()
-        row.setSpacing(4)
+        noun = "image" if canvas else "layer"
+        flips = QGridLayout()
+        flips.setSpacing(4)
         for i, (key, text, tip, fn) in enumerate((
-                ("flip_h", "Flip H", "Flip the layer horizontally", lambda: self.flip(True)),
-                ("flip_v", "Flip V", "Flip the layer vertically", lambda: self.flip(False)),
-                ("rot_l", "90° L", "Rotate the layer 90° anticlockwise", lambda: self.rotate(-90)),
-                ("rot_r", "90° R", "Rotate the layer 90° clockwise", lambda: self.rotate(90)))):
-            row.addWidget(self._button(key, text, tip, fn), 0, i)
-        self.lay.addLayout(row)
-        self.empty_note = self._note("The layer is empty: there's nothing to transform.")
-
-    def _align_section(self):
-        g = QGridLayout()
-        g.setSpacing(4)
+                ("flip_h", "Flip H", f"Flip the {noun} horizontally", lambda: self.flip(True)),
+                ("flip_v", "Flip V", f"Flip the {noun} vertically", lambda: self.flip(False)),
+                ("rot_l", "90° L", f"Rotate the {noun} 90° anticlockwise", lambda: self.rotate(-90)),
+                ("rot_r", "90° R", f"Rotate the {noun} 90° clockwise", lambda: self.rotate(90)))):
+            flips.addWidget(self._button(key, text, tip, fn), 0, i)
+        self.lay.addLayout(flips)
+        if canvas:
+            self._note("W and H change the canvas size (Image Size… scales the picture).")
+            return
+        al = QGridLayout()
+        al.setSpacing(4)
         for i, (key, text, tip) in enumerate((
                 ("left", "Left", "Line up the layer's left edge"), ("hcentre", "Centre", "Centre it across"),
                 ("right", "Right", "Line up its right edge"), ("top", "Top", "Line up its top edge"),
                 ("vcentre", "Middle", "Centre it up and down"), ("bottom", "Bottom", "Line up its bottom edge"))):
-            g.addWidget(self._button("align_" + key, text, tip, lambda c=False, k=key: self.align(k)), i // 3, i % 3)
-        self.lay.addLayout(g)
+            al.addWidget(self._button("align_" + key, text, tip, lambda c=False, k=key: self.align(k)), i // 3, i % 3)
+        self.lay.addLayout(al)
         self.align_note = self._note("")
+        self.empty_note = self._note("The layer is empty: there's nothing to transform.")
 
     def _quick(self, items):
         g = QGridLayout()
@@ -272,34 +286,41 @@ class PropertiesPanel(QScrollArea):
             pass
 
     # ------------------------------------------------------------ values
+    def _set(self, key, v):
+        sp = self.fields.get(key)
+        if sp is not None and not sp.hasFocus():
+            sp.blockSignals(True)
+            sp.setValue(v)
+            sp.blockSignals(False)
+
     def _update_values(self):
         d = self.doc
         if d is None:
             return
-        l = d.layer
         try:
-            self.name_label.setText(l.name)
-            self.canvas_label.setText(f"{d.width} × {d.height} px")
-        except RuntimeError:
+            self.name_label.setText(d.title() if self.canvas_mode else d.layer.name)
+        except (RuntimeError, AttributeError):
             return
         if "w" not in self.fields:
+            return
+        if self.canvas_mode:
+            self.bounds = QRect(0, 0, d.width, d.height)
+            self._set("w", d.width)
+            self._set("h", d.height)
             return
         b = d.layer_bounds()
         self.bounds = b
         for k, v in (("w", b.width() if b else 1), ("h", b.height() if b else 1),
                      ("x", b.x() if b else 0), ("y", b.y() if b else 0)):
-            sp = self.fields[k]
-            if not sp.hasFocus() or b is None:
-                sp.blockSignals(True)
-                sp.setValue(v)
-                sp.blockSignals(False)
+            if b is None:
+                self.fields[k].clearFocus()
+            self._set(k, v)
         for w in list(self.fields.values()) + [self.link] + [self.buttons[k] for k in self.buttons
                                                              if not k.startswith("quick_")]:
             w.setEnabled(b is not None)
         self.empty_note.setVisible(b is None)
-        if "align_left" in self.buttons:
-            self.align_note.setText("Lines up with the selection." if d.selection is not None else
-                                    "Lines up with the canvas.")
+        self.align_note.setText("Lines up with the selection." if d.selection is not None else
+                                "Lines up with the canvas.")
 
     # ------------------------------------------------------------ edits
     def _apply(self, t, label, smooth=True):
@@ -309,21 +330,31 @@ class PropertiesPanel(QScrollArea):
         d.transform_layer(t, label, smooth, whole=True)
         self.refresh()
 
-    def _edit(self, key, v):
-        b = self.bounds
-        if b is None or self.doc is None:
-            return
-        x, y, w, h = b.x(), b.y(), b.width(), b.height()
-        if key in ("x", "y"):
-            dx, dy = (v - x, 0) if key == "x" else (0, v - y)
-            self._apply(QTransform.fromTranslate(dx, dy), "Move Layer", smooth=False)
-            return
+    def _new_size(self, key, v, w, h):
         nw, nh = (v, h) if key == "w" else (w, v)
         if self.link.isChecked():
             if key == "w":
                 nh = max(1, round(h * v / w))
             else:
                 nw = max(1, round(w * v / h))
+        return nw, nh
+
+    def _edit(self, key, v):
+        b = self.bounds
+        if b is None or self.doc is None:
+            return
+        x, y, w, h = b.x(), b.y(), b.width(), b.height()
+        if self.canvas_mode:
+            nw, nh = self._new_size(key, v, w, h)
+            if (nw, nh) != (w, h):
+                self.doc.resize_canvas(nw, nh, 0.5, 0.5)
+                self.refresh()
+            return
+        if key in ("x", "y"):
+            dx, dy = (v - x, 0) if key == "x" else (0, v - y)
+            self._apply(QTransform.fromTranslate(dx, dy), "Move Layer", smooth=False)
+            return
+        nw, nh = self._new_size(key, v, w, h)
         if (nw, nh) != (w, h):
             self.doc.resize_layer(QRect(b), QRect(x, y, nw, nh))
             self.refresh()
@@ -338,10 +369,18 @@ class PropertiesPanel(QScrollArea):
                     label, smooth)
 
     def flip(self, horizontal):
+        if self.canvas_mode:
+            self.doc.flip(horizontal)
+            self.refresh()
+            return
         self._about_centre(QTransform.fromScale(-1, 1) if horizontal else QTransform.fromScale(1, -1),
                            "Flip Layer Horizontal" if horizontal else "Flip Layer Vertical", False)
 
     def rotate(self, degrees):
+        if self.canvas_mode:
+            self.doc.rotate(degrees % 360)
+            self.refresh()
+            return
         self._about_centre(QTransform().rotate(degrees), f"Rotate Layer {degrees:g}°", degrees % 90 != 0)
 
     def _rotate_typed(self, v):

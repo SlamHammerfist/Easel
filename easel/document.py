@@ -555,11 +555,33 @@ class Document(QObject):
             n += 1
         return f"{base} {n}"
 
+    # The current layer. Choosing one (or any command that picks a layer, such as New Layer or undo)
+    # also selects it; deselect_layers() leaves it remembered but not selected, so nothing edits it.
+    @property
+    def active(self):
+        return self._active
+
+    @active.setter
+    def active(self, i):
+        self._active = i
+        self.layer_selected = True
+
     def set_active(self, i):
         i = max(0, min(i, len(self.layers) - 1))
-        if i != self.active:
+        if i != self.active or not self.layer_selected:
             self.active = i
             self.layers_changed.emit()
+
+    def deselect_layers(self):
+        """No layer selected (Select > Deselect Layers, or a click on the empty part of the Layers panel):
+        painting and layer commands wait until one is chosen, and Properties shows the canvas."""
+        if self.layer_selected:
+            self.layer_selected = False
+            self.layers_changed.emit()
+
+    def is_current(self, i):
+        """Whether layer i is the selected layer."""
+        return self.layer_selected and i == self.active
 
     def _insert_point(self):
         """(index, parent) for a new layer: above the active one, in its group; into an open group that's

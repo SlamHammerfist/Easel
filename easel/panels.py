@@ -232,7 +232,7 @@ class LayerDelegate(QStyledItemDelegate):
         p.save()
         p.setRenderHint(QPainter.Antialiasing)
         r = QRectF(option.rect).adjusted(4, 2, -4, -2)
-        if li == doc.active:
+        if doc.is_current(li):
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(t["checked_bg"]))
             p.drawRoundedRect(r, 8, 8)
@@ -315,10 +315,10 @@ class LayerDelegate(QStyledItemDelegate):
         tx = (mth or th).right() + 10
         f = p.font()
         f.setPointSizeF(9.5)
-        f.setBold(li == doc.active)
+        f.setBold(doc.is_current(li))
         f.setUnderline(doc.is_clip_base(li))    # the base of a clipping mask, as in Photoshop
         p.setFont(f)
-        p.setPen(QColor(t["checked_fg"] if li == doc.active else t["text"]))
+        p.setPen(QColor(t["checked_fg"] if doc.is_current(li) else t["text"]))
         name_r = QRectF(tx, r.top() + 5, r.right() - tx - 24, 20)
         p.drawText(name_r, Qt.AlignLeft | Qt.AlignVCenter,
                    p.fontMetrics().elidedText(layer.name, Qt.ElideRight, int(name_r.width())))
@@ -369,10 +369,10 @@ class LayerDelegate(QStyledItemDelegate):
         tx = box.right() + 10
         f = p.font()
         f.setPointSizeF(9.5)
-        f.setBold(li == doc.active)
+        f.setBold(doc.is_current(li))
         f.setUnderline(doc.is_clip_base(li))
         p.setFont(f)
-        p.setPen(QColor(t["checked_fg"] if li == doc.active else t["text"]))
+        p.setPen(QColor(t["checked_fg"] if doc.is_current(li) else t["text"]))
         name_r = QRectF(tx, r.top() + 5, r.right() - tx - 8, 20)
         p.drawText(name_r, Qt.AlignLeft | Qt.AlignVCenter,
                    p.fontMetrics().elidedText(layer.name, Qt.ElideRight, int(name_r.width())))
@@ -400,6 +400,7 @@ class LayerList(QListWidget):
     text_thumb_double_clicked = Signal(int)
     adjust_double_clicked = Signal(int)
     fx_double_clicked = Signal(int)
+    empty_clicked = Signal()            # a click below the layers: deselect them
 
     def __init__(self):
         super().__init__()
@@ -422,6 +423,9 @@ class LayerList(QListWidget):
 
     def mousePressEvent(self, e):
         item = self.itemAt(e.position().toPoint())
+        if item is None and e.button() == Qt.LeftButton:
+            self.empty_clicked.emit()
+            return
         if item is not None and e.position().x() < 34 and e.button() == Qt.LeftButton:
             self.eye_clicked.emit(item.data(Qt.UserRole))
             return
@@ -548,6 +552,7 @@ class LayersPanel(QWidget):
         self.list.reordered.connect(lambda a, b, where: self.doc and (self._settle(), self.doc.place(a, b, where)))
         self.list.arrow_clicked.connect(lambda i: self.doc and self.doc.set_collapsed(i, not self.doc.layers[i].collapsed))
         self.list.clip_clicked.connect(lambda i: hasattr(self.window(), "toggle_clip") and self.window().toggle_clip(i))
+        self.list.empty_clicked.connect(lambda: self.doc and (self._settle(), self.doc.deselect_layers()))
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._context)
         lay.addWidget(self.list, 1)
@@ -659,7 +664,11 @@ class LayersPanel(QWidget):
                 self.list.addItem(it)
                 if i == doc.active:
                     current = self.list.count() - 1
-            self.list.setCurrentRow(current)
+            if doc.layer_selected:
+                self.list.setCurrentRow(current)
+            else:
+                self.list.setCurrentRow(-1)     # so clicking any layer, even the last one, selects it
+                self.list.clearSelection()
             l = doc.layer
             self.blend.blockSignals(True)
             has_pass = self.blend.itemData(0) == PASS
@@ -684,6 +693,11 @@ class LayersPanel(QWidget):
             self.buttons["down"].setEnabled(doc.block_start(doc.active) > 0 or l.parent is not None)
             for name in ("mask", "lock"):
                 self.buttons[name].setEnabled(not l.is_group)
+            if not doc.layer_selected:
+                for name in ("copy", "merge", "up", "down", "mask", "lock", "delete"):
+                    self.buttons[name].setEnabled(False)
+            for w in (self.blend, self.opacity, self.slider):
+                w.setEnabled(doc.layer_selected)
             self.buttons["mask"].setToolTip("Edit the layer's pixels / its mask (Ctrl+\\)" if l.mask is not None
                                             else "Add a layer mask (shows the selection, if any)")
         self.list.blockSignals(False)
@@ -701,7 +715,7 @@ class LayersPanel(QWidget):
         if self.doc is None or row < 0 or self.list.item(row) is None:
             return
         new = self.list.item(row).data(Qt.UserRole)
-        if new != self.doc.active:
+        if not self.doc.is_current(new):
             self._settle()
         self.doc.set_active(new)
 

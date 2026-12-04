@@ -32,6 +32,7 @@ SIZE_TOOLS = PAINT_TOOLS + ("quick_select",)
 SHAPE_TOOLS = ("rect", "round_rect", "ellipse", "polygon", "star", "line", "arrow", "custom")
 SELECT_TOOLS = ("rect_select", "ellipse_select", "lasso", "wand")
 PATH_TOOLS = ("pen", "path_select", "direct_select")
+NO_LAYER_HINT = "No layer is selected. Click a layer in the Layers panel to work on it."
 PATH_DRAGS = ("pen_handle", "pen_convert", "path_handle", "path_move", "path_marquee")
 ZOOM_STEPS = [0.02, 0.03, 0.05, 0.0833, 0.125, 0.1667, 0.25, 0.333, 0.5, 0.667, 1, 1.5, 2, 3, 4, 5, 6, 8, 12,
               16, 24, 32, 48, 64]
@@ -1607,6 +1608,9 @@ class CanvasView(QAbstractScrollArea):
                 self.cancel_crop()
             return
         if self.tool == "move" and k in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down) and self.drag is None:
+            if not self.doc.layer_selected:
+                self.tool_hint.emit(NO_LAYER_HINT)
+                return
             step = 10 if e.modifiers() & Qt.ShiftModifier else 1
             dx = {Qt.Key_Left: -step, Qt.Key_Right: step}.get(k, 0)
             dy = {Qt.Key_Up: -step, Qt.Key_Down: step}.get(k, 0)
@@ -1737,6 +1741,10 @@ class CanvasView(QAbstractScrollArea):
             self.viewport().update()
             return
         layer = self.doc.layer
+        if tool in PAINT_TOOLS + ("fill", "gradient", "magic_eraser", "bg_eraser") + SHAPE_TOOLS + ("move",) \
+                and not self.doc.layer_selected:
+            self.tool_hint.emit(NO_LAYER_HINT)
+            return
         if tool in PAINT_TOOLS + ("fill", "gradient", "magic_eraser") + SHAPE_TOOLS and layer.is_group:
             self.tool_hint.emit(f"“{layer.name}” is a group. Choose one of its layers to paint on.")
             return

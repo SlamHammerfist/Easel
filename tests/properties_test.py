@@ -66,7 +66,7 @@ def paint_rect(x, y, w, h, color="red"):
 
 
 def vals():
-    return tuple(P.fields[k].value() for k in ("w", "h", "x", "y"))
+    return tuple(P.fields[k].value() for k in ("w", "h", "x", "y") if k in P.fields)
 
 
 def quick(key):
@@ -177,21 +177,18 @@ doc.undo()
 settle()
 
 # quick actions are the app's commands
-for key in ("transform", "sel_opaque", "layer_style", "liquify", "dup_layer", "clip", "mask_reveal",
-            "image_size", "canvas_size", "trim", "crop_sel", "rot_ccw", "rot_cw"):
+for key in ("transform", "sel_opaque", "layer_style", "liquify", "mask_reveal"):
     check(quick(key) is not None, f"pixel layer: quick action {key}")
-check(quick("edit_text") is None and quick("ungroup") is None, "but not text or group ones")
-n = len(doc.layers)
-quick("dup_layer").click()
-settle()
-check(len(doc.layers) == n + 1, "Duplicate duplicates the layer")
-doc.undo()
+for key in ("dup_layer", "clip", "image_size", "canvas_size", "trim", "crop_sel", "edit_text", "ungroup"):
+    check(quick(key) is None, f"pixel layer: no {key} button (kept simple)")
+check(P.findChild(QLabel, "propertiesTitle").text() == "Pixel Layer" and
+      not any(l.text().endswith(" px") and "×" in l.text() for l in P.findChildren(QLabel)),
+      "no separate canvas section while a layer is selected")
 quick("sel_opaque").click()
 check(doc.selection is not None and doc.selection_bounds() == doc.layer_bounds(), "Select Pixels")
-check(quick("crop_sel").isEnabled() == win.act_crop_sel.isEnabled(), "buttons follow their commands' state")
+check(quick("transform").isEnabled() == win.act_transform.isEnabled(), "buttons follow their commands' state")
 doc.deselect()
 app.processEvents()
-check(quick("crop_sel").isEnabled() == win.act_crop_sel.isEnabled(), "... as it changes")
 quick("transform").click()
 check(win.view.xform is not None, "Free Transform starts transforming")
 win.view.cancel_transform()
@@ -255,20 +252,93 @@ if doc.layer.adjust is not None:
 else:
     print("(adjustment layer checks skipped)")
 
-# ------------------------------------------------------------------ canvas
-check(P.canvas_label.text() == "400 × 300 px", "the canvas size")
-doc.set_active(0)
-quick("rot_cw").click()
+# ------------------------------------------------------------------ no layer selected: the canvas
+doc.set_active(1)
 settle()
-check(P.canvas_label.text() == "300 × 400 px", "Rotate 90° Right turns the canvas, and the panel follows")
+win.layers.list.empty_clicked.emit()          # a click below the layers
+settle()
+check(not doc.layer_selected and title() == "Canvas", "with no layer selected, Properties shows the canvas")
+check(P.name_label.text() == doc.title(), "and the image's name")
+check(vals()[:2] == (400, 300) and "x" not in P.fields and "angle" not in P.fields,
+      "W and H are the canvas size; no position or angle")
+for key in ("image_size", "canvas_size", "trim", "crop_sel"):
+    check(quick(key) is not None, f"canvas: quick action {key}")
+check(quick("transform") is None and quick("mask_reveal") is None, "no layer actions")
+n = len(doc.undo_stack)
+P.fields["w"].setValue(800)
+settle()
+check((doc.width, doc.height) == (800, 600) and vals()[:2] == (800, 600) and not doc.layer_selected,
+      "W with Keep proportions changes the canvas size (and stays on the canvas)")
+check(doc.undo_stack[-1][0] == "Canvas Size", "one undo step, “Canvas Size”")
+P.link.setChecked(False)
+P.fields["h"].setValue(500)
+settle()
+check((doc.width, doc.height) == (800, 500), "without Keep proportions only H changes")
+P.link.setChecked(True)
 doc.undo()
+doc.undo()
+win.act_deselect_layers.trigger()
 settle()
+check((doc.width, doc.height) == (400, 300), "undo")
+P.findChild(QPushButton, "prop_rot_r").click()
+settle()
+check((doc.width, doc.height) == (300, 400) and vals()[:2] == (300, 400), "90° R turns the whole image")
+doc.undo()
+win.act_deselect_layers.trigger()
+settle()
+before = ops.to_array(doc.composite())
+P.findChild(QPushButton, "prop_flip_h").click()
+settle()
+check(np.array_equal(ops.to_array(doc.composite()), before[:, ::-1]), "Flip H flips the whole image")
+doc.undo()
+win.act_deselect_layers.trigger()
+settle()
+
+# nothing edits a layer while none is selected
+n = len(doc.undo_stack)
+win.act_fill_fg.trigger()
+win.adjust_actions["invert"].trigger()
+win.free_transform()
+win.delete_key()
+check(len(doc.undo_stack) == n and win.view.xform is None, "fills, filters, Free Transform and Delete wait")
+check(not win.act_dup_layer.isEnabled() and not win.act_delete_layer.isEnabled() and not win.act_liquify.isEnabled(),
+      "layer commands are greyed out")
+check(not win.layers.blend.isEnabled() and not win.layers.buttons["delete"].isEnabled()
+      and win.layers.buttons["add"].isEnabled(), "Layers panel: only adding layers and groups")
+check(win.layers.list.currentRow() == -1 and not win.layers.list.selectedItems(), "no row highlighted")
+win.set_tool("brush")
+v = win.view
+from PySide6.QtCore import QEvent, QPointF
+from PySide6.QtGui import QMouseEvent
+from PySide6.QtCore import Qt as _Qt
+vp = v.to_view(QPointF(50, 50))
+v.viewportEvent(QMouseEvent(QEvent.MouseButtonPress, vp, v.viewport().mapToGlobal(vp.toPoint()), _Qt.LeftButton,
+                            _Qt.LeftButton, _Qt.NoModifier))
+v.viewportEvent(QMouseEvent(QEvent.MouseButtonRelease, vp, v.viewport().mapToGlobal(vp.toPoint()), _Qt.LeftButton,
+                            _Qt.NoButton, _Qt.NoModifier))
+check(len(doc.undo_stack) == n and "No layer is selected" in win.st_hint.text(), "the brush says to pick a layer")
+win.set_tool("move")
+# choosing a layer again
+win.layers.list.setCurrentRow(win.layers.list.count() - 1)
+settle()
+check(doc.layer_selected and doc.active == 0 and title() == "Pixel Layer", "clicking a layer selects it again")
+win.act_deselect_layers.trigger()
+settle()
+win.layers.list.setCurrentRow(win.layers.list.count() - 1)      # the same layer as before
+settle()
+check(doc.layer_selected, "even the one that was selected before")
+win.act_deselect_layers.trigger()
+doc.add_layer()
+settle()
+check(doc.layer_selected and title() == "Pixel Layer", "a new layer is selected")
+doc.undo()
+check(win.act_deselect_layers.isEnabled(), "Select > Deselect Layers is ready again")
 
 # another image
 doc2 = Document(123, 45, "#000000")
 win.add_document(doc2)
 settle()
-check(P.doc is doc2 and P.canvas_label.text() == "123 × 45 px", "switching images switches the panel")
+check(P.doc is doc2 and title() == "Pixel Layer", "switching images switches the panel")
 win.tabs.setCurrentIndex(0)
 settle()
 check(P.doc is doc, "and back")
