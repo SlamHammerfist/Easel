@@ -123,6 +123,52 @@ wheel(d.spins["size"])
 check(d.spins["size"].value() == before, "but its Brush Size box doesn't change")
 d.reject()
 
+# Alt + wheel sizes the brush
+def awheel(w, dy=120, dx=0, mods=Qt.AltModifier):
+    pos = QPointF(w.width() / 2, w.height() / 2)
+    e = QWheelEvent(pos, QPointF(w.mapToGlobal(pos.toPoint())), QPoint(), QPoint(dx, dy),
+                    Qt.NoButton, mods, Qt.NoScrollPhase, False)
+    QApplication.sendEvent(w, e)
+    app.processEvents()
+
+
+vp = win.view.viewport()
+for tool in ("brush", "eraser"):
+    win.set_tool(tool)
+    win.opts.set(size=50)
+    z = win.view.zoom
+    awheel(vp)
+    check(win.opts.size == 55 and win.view.zoom == z, f"{tool}: Alt + wheel up makes the brush bigger, no zoom")
+    awheel(vp, -120)
+    awheel(vp, -120)
+    check(win.opts.size < 50, f"{tool}: Alt + wheel down makes it smaller")
+    box = [b for b in win.opts_bar.findChildren(QSpinBox) if b.isVisible() and b.suffix() == " px"][0]
+    check(box.value() == win.opts.size, f"{tool}: the options bar's Size follows")
+win.opts.set(size=1)
+awheel(vp, -120)
+check(win.opts.size == 1, "never below 1 px")
+awheel(vp)
+check(win.opts.size == 2, "small brushes still grow a pixel at a time")
+win.opts.set(size=2000)
+awheel(vp)
+check(win.opts.size == 2000, "never above 2000 px")
+win.opts.set(size=50)
+awheel(vp, 0, 120)                 # Windows sends Alt + wheel sideways
+check(win.opts.size == 55, "works when the wheel arrives sideways too")
+for _ in range(4):
+    awheel(vp, 30)                 # a touchpad's small steps add up to one notch
+check(win.opts.size == 61, "small touchpad steps add up (to one notch, 10% bigger)")
+sz = win.opts.size
+z = win.view.zoom
+awheel(vp, 120, 0, Qt.ControlModifier)
+check(win.view.zoom > z and win.opts.size == sz, "Ctrl + wheel still zooms")
+win.set_tool("move")
+z = win.view.zoom
+awheel(vp)
+check(win.view.zoom > z and win.opts.size == sz, "tools without a brush: Alt + wheel still zooms")
+win.set_tool("brush")
+win.opts.set(size=20)
+
 # dialogs too
 from easel import dialogs as dlg
 ad = dlg.AdjustDialog(None, "Test", [("amount", "Amount", 0, 100, 50, 0)])

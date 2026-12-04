@@ -1305,6 +1305,7 @@ class MainWindow(QMainWindow):
         v.set_tool(self.tool)
         v.zoom_changed.connect(lambda z, v=v: v is self.view and self._update_zoom_label())
         v.cursor_info.connect(lambda s, v=v: v is self.view and self.st_cursor.setText(s))
+        v.brush_size_wheeled.connect(lambda v=v: v is self.view and self._build_options())
         v.tool_hint.connect(self.hint)
         v.crop_state.connect(self._crop_state)
         v.transform_state.connect(lambda on, v=v: v is self.view and self._build_options())

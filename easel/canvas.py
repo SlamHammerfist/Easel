@@ -241,6 +241,7 @@ class ToolOptions(QObject):
 
 class CanvasView(QAbstractScrollArea):
     zoom_changed = Signal(float)
+    brush_size_wheeled = Signal()    # Alt + wheel changed the brush size
     cursor_info = Signal(str)
     tool_hint = Signal(str)
     crop_state = Signal(bool)
@@ -632,6 +633,25 @@ class CanvasView(QAbstractScrollArea):
         self.verticalScrollBar().setValue(self.verticalScrollBar().maximum() // 2)
 
     def wheelEvent(self, e):
+        if e.modifiers() & Qt.AltModifier and not e.modifiers() & Qt.ControlModifier and self.tool in SIZE_TOOLS:
+            # Alt + wheel sizes the brush (Windows turns Alt + wheel sideways, so take either direction)
+            d = e.angleDelta().y() or e.angleDelta().x()
+            self._size_wheel = getattr(self, "_size_wheel", 0) + d
+            notches = int(self._size_wheel / 120) if abs(self._size_wheel) >= 120 else 0
+            if notches == 0 and abs(d) >= 120:
+                notches = 1 if d > 0 else -1
+            if notches:
+                self._size_wheel -= notches * 120
+                s = self.opts.size
+                new = int(round(s * 1.1 ** notches))
+                if new == s:
+                    new = s + (1 if notches > 0 else -1)
+                new = max(1, min(2000, new))
+                if new != s:
+                    self.opts.set(size=new)
+                    self.brush_size_wheeled.emit()
+            e.accept()
+            return
         if e.modifiers() & (Qt.ControlModifier | Qt.AltModifier):
             d = e.angleDelta().y() or e.angleDelta().x()
             f = 1.0015 ** d
