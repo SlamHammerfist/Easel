@@ -234,7 +234,9 @@ class UpdateChecker(QObject):
         super().__init__(parent)
         self._cancel = False
 
-    def check(self):
+    def check(self, thorough=False):
+        """`thorough` (a check you asked for): an "up to date" from the quick check is confirmed with the API,
+        since GitHub's "latest" link can lag a few minutes behind a new release."""
         def work():
             try:
                 # cheap, unlimited check first; the API (rate limited) only when there's something new
@@ -243,9 +245,16 @@ class UpdateChecker(QObject):
                 except Exception:
                     quick = None
                 if quick and not is_newer(quick, current_version()):
-                    self.up_to_date.emit(quick)
-                    return
-                info = fetch_latest()
+                    if not thorough:
+                        self.up_to_date.emit(quick)
+                        return
+                    try:
+                        info = fetch_latest()
+                    except Exception:
+                        self.up_to_date.emit(quick)     # no second opinion (rate limited, say): trust the first
+                        return
+                else:
+                    info = fetch_latest()
             except Exception as e:
                 self.failed.emit(_friendly(e))
                 return

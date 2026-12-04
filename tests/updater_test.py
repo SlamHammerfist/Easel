@@ -50,7 +50,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         v = STATE["version"]
         name = f"Easel-Setup-{v}.exe"
         if self.path == "/quick/update.json":
-            self._send(json.dumps({"version": v}).encode(), "application/json")
+            self._send(json.dumps({"version": STATE.get("quick_version") or v}).encode(), "application/json")
         elif self.path == "/releases/latest":
             STATE["api_hits"] += 1
             assets = [{"name": name, "size": len(PAYLOAD), "browser_download_url": f"{base}/dl/{name}"}]
@@ -278,6 +278,27 @@ def main():
     qc.check()
     check("newer version -> one API request for the details", wait_for(lambda: q) and "found" in q
           and STATE["api_hits"] == 1, f"{list(q)}, api hits {STATE['api_hits']}")
+    # just after a release, GitHub's "latest" link can still give the old version: a check you ask for asks the API
+    os.environ["EASEL_FAKE_VERSION"] = "9.9.8"
+    STATE["quick_version"] = "9.9.8"
+    q.clear()
+    qc.check()
+    check("an automatic check trusts the quick check", wait_for(lambda: q) and "none" in q and STATE["api_hits"] == 1,
+          f"{list(q)}, api hits {STATE['api_hits']}")
+    q.clear()
+    qc.check(thorough=True)
+    check("a check you ask for confirms it with the API, and finds the new version",
+          wait_for(lambda: q) and "found" in q and q["found"].version == STATE["version"] and STATE["api_hits"] == 2,
+          f"{list(q)}, api hits {STATE['api_hits']}")
+    STATE["version"], saved = "9.9.8", STATE["version"]
+    q.clear()
+    qc.check(thorough=True)
+    check("and still says up to date when it is", wait_for(lambda: q) and "none" in q and STATE["api_hits"] == 3,
+          f"{list(q)}, api hits {STATE['api_hits']}")
+    STATE["version"] = saved
+    STATE["quick_version"] = None
+    del os.environ["EASEL_FAKE_VERSION"]
+    STATE["api_hits"] = 1
     os.environ["EASEL_UPDATE_QUICK_URL"] = base + "/quick/missing.json"
     q.clear()
     qc.check()

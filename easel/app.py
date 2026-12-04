@@ -2939,7 +2939,7 @@ class MainWindow(QMainWindow):
         self._manual_update_check = manual
         if manual:
             self.hint("Checking for updates…")
-        self.updater.check()
+        self.updater.check(thorough=manual)
 
     def _auto_update_check(self):
         """Runs at every start-up and every few hours while open. The first request reads the latest
