@@ -127,6 +127,10 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
   pointer, at its size on screen (flat tips show their shape), instead of crosshairs
 - **Alt + mouse wheel** over the canvas changes the brush size (about 10% a notch) for the painting tools;
   Ctrl + wheel zooms
+- **Symmetry** (options bar, Brush, Pencil and Eraser): paint mirrored Left ↔ Right, Top ↕ Bottom, both ways
+  at once, or **Radial** (2–32 times round a centre, with *Mirror* for a kaleidoscope). Dashed lines show the
+  axes; drag the round handle where they meet to move them (it snaps to the middle; Shift or *Centre* puts it
+  back). Each stroke and its copies are one undo step
 - Shapes (U): Rectangle, Rounded Rectangle (corner radius), Ellipse, Polygon (3–64 sides), Star (points and
   indent), Line, Arrow and **Custom Shape** (heart, speech bubble, check mark, cross, plus, block arrow,
   lightning bolt, cloud, drop, banner). Outline, fill or both; Shift keeps the proportions even, Alt while
@@ -235,6 +239,7 @@ existing installs take the full installer instead.
 .\.venv\Scripts\python tests\mask_test.py          # layer masks
 .\.venv\Scripts\python tests\transform_test.py     # free transform
 .\.venv\Scripts\python tests\warp_test.py          # Warp
+.\.venv\Scripts\python tests\symmetry_test.py      # symmetry painting
 .\.venv\Scripts\python tests\controls_test.py      # the Move tool's transform controls
 .\.venv\Scripts\python tests\text_test.py          # editable text layers
 .\.venv\Scripts\python tests\curves_test.py        # curves

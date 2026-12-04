@@ -21,7 +21,7 @@ from . import imageops as ops
 from . import theme
 from . import text as textlib
 from .log import log, log_dir
-from .canvas import PAINT_TOOLS, PATH_TOOLS, SHAPE_TOOLS, CanvasView, ToolOptions, ViewPrefs
+from .canvas import PAINT_TOOLS, PATH_TOOLS, SHAPE_TOOLS, SYM_TOOLS, CanvasView, ToolOptions, ViewPrefs
 from . import paths as pathlib
 from .retouch import STRENGTH_TOOLS
 from . import fx as fxlib
@@ -1180,6 +1180,8 @@ class MainWindow(QMainWindow):
                     tool, "Paint over an area, again to build it up.  [ ] change size, 1–0 strength."))
                 return
             spin("Opacity", 1, 100, o.opacity * 100, "%", lambda v: o.set(opacity=v / 100))
+            if tool in SYM_TOOLS:
+                self._symmetry_options(bar)
             bar.addSeparator()
             hint({"clone": "Alt+click to set the source.  [ ] change size.",
                   "eraser": "Erases to transparency.  [ ] change size."}.get(
@@ -1306,6 +1308,46 @@ class MainWindow(QMainWindow):
             bar.addSeparator()
             hint("Hold Space for the hand anywhere; Ctrl+wheel zooms.")
 
+    def _symmetry_options(self, bar):
+        """Brush, Pencil and Eraser: paint mirrored (or round in a circle) as you go."""
+        o = self.opts
+        bar.addSeparator()
+        bar.addWidget(QLabel("Symmetry"))
+        c = QComboBox()
+        c.setObjectName("symmetry")
+        for key, text in (("off", "Off"), ("vertical", "Left ↔ Right"), ("horizontal", "Top ↕ Bottom"),
+                          ("both", "Both (4 ways)"), ("radial", "Radial")):
+            c.addItem(text, key)
+        c.setCurrentIndex(max(0, c.findData(o.symmetry)))
+        c.setToolTip("Mirror each stroke as you paint.\nDrag the round handle on the canvas to move the axes "
+                     "(Shift: back to the middle).")
+        c.currentIndexChanged.connect(lambda i, c=c: (o.set(symmetry=c.currentData()),
+                                                      QTimer.singleShot(0, self._build_options)))
+        bar.addWidget(c)
+        if o.symmetry == "radial":
+            s = QSpinBox()
+            s.setObjectName("sym_count")
+            s.setRange(2, 32)
+            s.setValue(int(o.sym_count))
+            s.setPrefix("× ")
+            s.setFixedWidth(64)
+            s.setToolTip("How many times round the centre")
+            s.valueChanged.connect(lambda v: o.set(sym_count=v))
+            bar.addWidget(s)
+            m = QCheckBox("Mirror")
+            m.setObjectName("sym_mirror")
+            m.setChecked(o.sym_mirror)
+            m.setToolTip("Mirror each copy too, like a kaleidoscope")
+            m.toggled.connect(lambda v: o.set(sym_mirror=v))
+            bar.addWidget(m)
+        if o.symmetry != "off":
+            b = QPushButton("Centre")
+            b.setObjectName("sym_centre")
+            b.setToolTip("Put the axes back in the middle of the canvas")
+            b.clicked.connect(lambda: self.view and self.view.set_sym_centre(
+                QPointF(self.doc.width / 2, self.doc.height / 2)))
+            bar.addWidget(b)
+
     def _crop_state(self, on):
         if self.tool == "crop" and hasattr(self, "_crop_buttons"):
             for b in self._crop_buttons:
@@ -1325,7 +1367,8 @@ class MainWindow(QMainWindow):
                          ("text_aa", bool), ("strength", float), ("tone", str), ("sponge", str),
                          ("bg_sampling", str), ("bg_limits", str), ("bg_tolerance", int), ("protect_fg", bool),
                          ("corner_radius", int), ("sides", int), ("star_points", int), ("star_inner", float),
-                         ("custom_shape", str)) + tuple(brushes.TYPES.items()):
+                         ("custom_shape", str), ("symmetry", str), ("sym_count", int),
+                         ("sym_mirror", bool)) + tuple(brushes.TYPES.items()):
             v = s.value("tools/" + key)
             if v is not None:
                 try:
@@ -1343,7 +1386,8 @@ class MainWindow(QMainWindow):
                     "shape_mode", "gradient", "gradient_transparent", "antialias", "show_controls",
                     "keep_aspect", "text_family", "text_size", "text_bold", "text_italic", "text_align", "text_aa",
                     "strength", "tone", "sponge", "bg_sampling", "bg_limits", "bg_tolerance", "protect_fg",
-                    "corner_radius", "sides", "star_points", "star_inner", "custom_shape") + tuple(brushes.TYPES):
+                    "corner_radius", "sides", "star_points", "star_inner", "custom_shape", "symmetry", "sym_count",
+                    "sym_mirror") + tuple(brushes.TYPES):
             self.settings.setValue("tools/" + key, getattr(o, key))
         self.settings.setValue("tools/primary", o.primary.name())
         self.settings.setValue("tools/secondary", o.secondary.name())

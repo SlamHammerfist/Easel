@@ -33,6 +33,8 @@ SIZE_TOOLS = PAINT_TOOLS + ("quick_select",)
 SHAPE_TOOLS = ("rect", "round_rect", "ellipse", "polygon", "star", "line", "arrow", "custom")
 SELECT_TOOLS = ("rect_select", "ellipse_select", "lasso", "wand")
 PATH_TOOLS = ("pen", "path_select", "direct_select")
+SYM_TOOLS = ("brush", "pencil", "eraser")        # tools that can paint with symmetry
+SYM_MODES = ("off", "vertical", "horizontal", "both", "radial")
 NO_LAYER_HINT = "No layer is selected. Click a layer in the Layers panel to work on it."
 PATH_DRAGS = ("pen_handle", "pen_convert", "path_handle", "path_move", "path_marquee")
 ZOOM_STEPS = [0.02, 0.03, 0.05, 0.0833, 0.125, 0.1667, 0.25, 0.333, 0.5, 0.667, 1, 1.5, 2, 3, 4, 5, 6, 8, 12,
@@ -216,6 +218,9 @@ class ToolOptions(QObject):
         self.bg_tolerance = 50
         self.protect_fg = False          # background eraser: never erase the foreground colour
         self.pen_auto = True             # Pen: click a curve to add a point, click a point to delete it
+        self.symmetry = "off"            # Brush, Pencil, Eraser: off | vertical | horizontal | both | radial
+        self.sym_count = 6               # radial symmetry: how many times round
+        self.sym_mirror = False          # radial symmetry: each copy mirrored too (a kaleidoscope)
         for k, v in brushes.DEFAULTS.items():   # brush shape and pen pressure (see brushes.py)
             setattr(self, k, v)
 
@@ -818,6 +823,9 @@ class CanvasView(QAbstractScrollArea):
             for pt in (a, b):
                 p.setBrush(QColor("white"))
                 p.drawEllipse(pt, 3.5, 3.5)
+        # symmetry axes
+        if self.symmetry_on() and self.xform is None:
+            self._paint_symmetry(p, tr)
         # shape size label
         if d.get("kind") in ("shape", "select") and d.get("start") is not None and d.get("end") is not None:
             r = QRectF(d["start"], d["end"]).normalized()
@@ -1587,6 +1595,9 @@ class CanvasView(QAbstractScrollArea):
         }.get(tool, Qt.CrossCursor)
         if tool in SIZE_TOOLS:
             cur = self.brush_cursor()
+            if self.drag is not None and self.drag.get("kind") == "sym" or \
+                    self.drag is None and self._sym_hit(QPointF(self.viewport().mapFromGlobal(QCursor.pos()))):
+                cur = Qt.SizeAllCursor
         self.viewport().setCursor(cur)
 
     def brush_cursor(self):
@@ -1791,6 +1802,9 @@ class CanvasView(QAbstractScrollArea):
         if self.xform is not None:
             self._xform_press(pos, pt, mods)
             return
+        if self._sym_hit(pos):
+            self.drag = {"kind": "sym"}
+            return
         if self.text_edit is not None:
             i = self._text_hit(pt)
             if i is None:            # clicking outside the text finishes it
@@ -1899,7 +1913,12 @@ class CanvasView(QAbstractScrollArea):
                 self._update_cursor()
             elif self.tool in SIZE_TOOLS or self.tool == "clone" or self.poly is not None or \
                     (self.tool == "pen" and self.pen_sub is not None):
+                if self.tool in SYM_TOOLS:
+                    self._update_cursor()
                 self.viewport().update()
+            return
+        if d["kind"] == "sym":
+            self._sym_drag(pos, e.modifiers())
             return
         if d["kind"] in PATH_DRAGS:
             self._path_drag(d, pt, e.modifiers())
@@ -2075,6 +2094,98 @@ class CanvasView(QAbstractScrollArea):
             c.setAlpha(255)
             self.opts.set_color(c, secondary)
 
+    # ------------------------------------------------------------ symmetry
+    def symmetry_on(self):
+        return self.opts.symmetry in SYM_MODES[1:] and self.tool in SYM_TOOLS
+
+    def sym_centre(self):
+        """Where the axes cross, in pixels. Kept as a share of the canvas, so resizing keeps it in place."""
+        fx, fy = getattr(self.doc, "sym_pos", (0.5, 0.5))
+        return QPointF(fx * self.doc.width, fy * self.doc.height)
+
+    def set_sym_centre(self, pt):
+        w, h = max(1, self.doc.width), max(1, self.doc.height)
+        self.doc.sym_pos = (min(1.0, max(0.0, pt.x() / w)), min(1.0, max(0.0, pt.y() / h)))
+        self.viewport().update()
+
+    def sym_transforms(self):
+        """Each place a dab is copied to, as transforms of the canvas (the first leaves it where it is)."""
+        c, mode = self.sym_centre(), self.opts.symmetry
+
+        def about(t):
+            return QTransform.fromTranslate(-c.x(), -c.y()) * t * QTransform.fromTranslate(c.x(), c.y())
+
+        out = [QTransform()]
+        if mode in ("vertical", "both"):
+            out.append(about(QTransform.fromScale(-1, 1)))
+        if mode in ("horizontal", "both"):
+            out.append(about(QTransform.fromScale(1, -1)))
+        if mode == "both":
+            out.append(about(QTransform.fromScale(-1, -1)))
+        if mode == "radial":
+            n = max(2, min(32, int(self.opts.sym_count)))
+            out = [about(QTransform().rotate(360.0 * k / n)) for k in range(n)]
+            if self.opts.sym_mirror:
+                out += [about(QTransform.fromScale(-1, 1) * QTransform().rotate(360.0 * k / n)) for k in range(n)]
+        return out
+
+    def _sym_hit(self, pos):
+        """Whether a view position is on the axes' centre handle."""
+        if not self.symmetry_on() or self.xform is not None:
+            return False
+        c = self.view_transform().map(self.sym_centre())
+        return abs(c.x() - pos.x()) <= 8 and abs(c.y() - pos.y()) <= 8
+
+    def _sym_drag(self, pos, mods):
+        pt = self.to_doc(pos)
+        mode = self.opts.symmetry
+        c = self.sym_centre()
+        mid = QPointF(self.doc.width / 2, self.doc.height / 2)
+        snap = 8 / max(self.zoom, 1e-9)
+        x = c.x() if mode == "horizontal" else pt.x()
+        y = c.y() if mode == "vertical" else pt.y()
+        if mods & Qt.ShiftModifier or abs(x - mid.x()) <= snap:
+            x = mid.x()
+        if mods & Qt.ShiftModifier or abs(y - mid.y()) <= snap:
+            y = mid.y()
+        self.set_sym_centre(QPointF(round(x * 2) / 2, round(y * 2) / 2))
+
+    def _paint_symmetry(self, p, tr):
+        """The mirror lines (or the spokes) across the canvas, and the handle where they meet."""
+        c = self.sym_centre()
+        w, h = self.doc.width, self.doc.height
+        mode = self.opts.symmetry
+        lines = []
+        if mode in ("vertical", "both"):
+            lines.append((QPointF(c.x(), 0), QPointF(c.x(), h)))
+        if mode in ("horizontal", "both"):
+            lines.append((QPointF(0, c.y()), QPointF(w, c.y())))
+        if mode == "radial":
+            n = max(2, min(32, int(self.opts.sym_count)))
+            reach = math.hypot(w, h)
+            for k in range(n):
+                a = math.radians(-90 + 360.0 * k / n)
+                end = QPointF(c.x() + math.cos(a) * reach, c.y() + math.sin(a) * reach)
+                lines.append((c, end))
+        accent = QColor(theme.current["accent"])
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setClipRect(tr.mapRect(QRectF(0, 0, w, h)))
+        for a, b in lines:
+            p.setPen(QPen(QColor(255, 255, 255, 160), 3))
+            p.drawLine(tr.map(a), tr.map(b))
+            p.setPen(QPen(accent, 1.2, Qt.DashLine))
+            p.drawLine(tr.map(a), tr.map(b))
+        p.setClipping(False)
+        cv = tr.map(c)
+        p.setPen(QPen(accent, 1.6))
+        p.setBrush(QColor("white"))
+        p.drawEllipse(cv, 5.5, 5.5)
+        p.setBrush(accent)
+        p.setPen(Qt.NoPen)
+        p.drawEllipse(cv, 2, 2)
+        p.restore()
+
     # ------------------------------------------------------------ brush strokes
     def _stroke_color(self):
         tool, o = self.tool, self.opts
@@ -2103,7 +2214,8 @@ class CanvasView(QAbstractScrollArea):
             pt = QPointF(math.floor(pt.x()) + 0.5, math.floor(pt.y()) + 0.5)
         self.drag = {"kind": "stroke", "label": label, "base": base, "stroke": stroke, "img": base.copy(),
                      "last": pt, "residue": 0.0, "p_last": pressure, "rng": random.Random(),
-                     "color": self._stroke_color()}
+                     "color": self._stroke_color(),
+                     "sym": self.sym_transforms() if self.symmetry_on() else None}
         if brushes.uses_cap(self.opts, tool):
             self.drag["capped"] = brushes.CappedStroke(self.doc.width, self.doc.height)
         if tool == "clone" and self.clone_offset is None:
@@ -2114,7 +2226,7 @@ class CanvasView(QAbstractScrollArea):
             self._stroke_to(pt, first=True, pressure=pressure)
         else:
             self._dab(pt, pressure)
-            self._apply_stroke(self._dab_rect(pt))
+            self._apply_stroke(self._sym_rect(self._dab_rect(pt)))
 
     def _begin_retouch(self, pt, line_from_last, alt=False):
         o, d = self.opts, self.doc
@@ -2143,18 +2255,43 @@ class CanvasView(QAbstractScrollArea):
         if "retouch" in d:
             d["retouch"].dab(pt.x(), pt.y(), d["invert"])
             return
+        sym = d.get("sym")
+        if not sym:
+            self._dab_one(pt, pressure)
+            return
+        a = math.radians(self.opts.angle)
+        for t in sym:            # the same dab at each mirrored / turned place, its tip turned to match
+            q = t.map(pt)
+            if self.tool == "pencil":
+                q = QPointF(math.floor(q.x()) + 0.5, math.floor(q.y()) + 0.5)
+            v = t.map(QPointF(math.cos(a), -math.sin(a))) - t.map(QPointF(0, 0))
+            self._dab_one(q, pressure, math.degrees(math.atan2(-v.y(), v.x())))
+
+    def _sym_rect(self, rect):
+        """A stroke's dirty rectangle, plus its mirrored copies."""
+        sym = self.drag.get("sym") if self.drag else None
+        if not sym:
+            return rect
+        out = QRectF(rect)
+        for t in sym:
+            out = out.united(t.mapRect(QRectF(rect)))
+        return out.toAlignedRect().adjusted(-1, -1, 1, 1)
+
+    def _dab_one(self, pt, pressure=1.0, angle=None):
+        d = self.drag
         o = self.opts
         tool = self.tool
+        angle = o.angle if angle is None else angle
         dia = brushes.diameter(o, tool, pressure)
         aliased = tool == "pencil"
         if "capped" in d:
-            al = brushes.tip_alpha(dia, 1.0 if aliased else o.hardness, aliased, o.angle, o.roundness)
+            al = brushes.tip_alpha(dia, 1.0 if aliased else o.hardness, aliased, angle, o.roundness)
             x0, y0 = brushes.tip_origin(pt, al.shape[1], al.shape[0])
             d["capped"].dab(al, x0, y0, brushes.opacity_cap(o, tool, pressure))
             return
         p = QPainter(d["stroke"])
         if tool == "clone":
-            tip = brush_tip(dia, o.hardness, QColor(0, 0, 0), False, o.angle, o.roundness)
+            tip = brush_tip(dia, o.hardness, QColor(0, 0, 0), False, angle, o.roundness)
             piece = QImage(tip.size(), LAYER_FORMAT)
             piece.fill(Qt.transparent)
             q = QPainter(piece)
@@ -2166,7 +2303,7 @@ class CanvasView(QAbstractScrollArea):
             p.drawImage(QPointF(pt.x() - tip.width() / 2, pt.y() - tip.height() / 2), piece)
         else:
             tip = brush_tip(max(1.0, dia) if aliased else dia, 1.0 if aliased else o.hardness, d["color"], aliased,
-                            o.angle, o.roundness)
+                            angle, o.roundness)
             if aliased:
                 p.drawImage(QPoint(int(math.floor(pt.x() - tip.width() / 2 + 0.5)),
                                    int(math.floor(pt.y() - tip.height() / 2 + 0.5))), tip)
@@ -2183,7 +2320,7 @@ class CanvasView(QAbstractScrollArea):
         last = d["last"]
         p0 = d.get("p_last", pressure)
         dist = QLineF(last, pt).length()
-        dirty = self._dab_rect(last).united(self._dab_rect(pt))
+        dirty = self._sym_rect(self._dab_rect(last).united(self._dab_rect(pt)))
         if dist == 0:
             if first:
                 self._dab(pt, pressure)
