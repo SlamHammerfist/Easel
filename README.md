@@ -98,6 +98,9 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
 - **Brush Settings** (options bar) for the Brush, Pencil, Eraser, Clone Stamp and Spot Healing Brush:
   spacing, angle and roundness (flat, calligraphy-style tips), scatter, and **pen pressure** from a graphics
   tablet on size (down to a smallest size) and on opacity (Brush, Pencil and Eraser), with a preview stroke
+- **Brush presets** (options bar, beside Size): Hard Round, Soft Round, Soft Airbrush, Inking Pen, Calligraphy,
+  Spray and Stipple, each shown with a sample stroke. *Save as Preset…* keeps the current size, hardness and
+  Brush Settings under a name of your own; rename or delete yours from the same menu
 - Shapes (U): Rectangle, Rounded Rectangle (corner radius), Ellipse, Polygon (3–64 sides), Star (points and
   indent), Line, Arrow and **Custom Shape** (heart, speech bubble, check mark, cross, plus, block arrow,
   lightning bolt, cloud, drop, banner). Outline, fill or both; Shift keeps the proportions even, Alt while
@@ -220,6 +223,7 @@ existing installs take the full installer instead.
 .\.venv\Scripts\python tests\paths_test.py         # Pen tool, path selection tools, Paths panel
 .\.venv\Scripts\python tests\pathxform_test.py     # Free Transform for paths
 .\.venv\Scripts\python tests\brushes_test.py       # brush settings and pen pressure
+.\.venv\Scripts\python tests\presets_test.py       # brush presets
 .\.venv\Scripts\python tests\updater_test.py       # update checks and downloads, against a local fake GitHub
 .\.venv\Scripts\python tests\update_apply_test.py  # the real update helper on a copy of dist\EaselApp
 ```

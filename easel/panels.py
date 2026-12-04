@@ -3,7 +3,7 @@ from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Si
 from PySide6.QtGui import QBrush, QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QColorDialog, QComboBox, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
-    QMenu, QPushButton, QSlider, QSpinBox, QStyle, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget, QGridLayout, QSizePolicy,
+    QMenu, QPushButton, QSlider, QWidgetAction, QSpinBox, QStyle, QStyledItemDelegate, QToolButton, QVBoxLayout, QWidget, QGridLayout, QSizePolicy,
 )
 
 from . import theme
@@ -1018,9 +1018,10 @@ class PathsPanel(QWidget):
 class BrushSettings(QWidget):
     """The Brush Settings popup: tip shape, spacing, scatter and pen pressure, with a preview stroke."""
 
-    def __init__(self, opts, tool, parent=None):
+    def __init__(self, opts, tool, parent=None, store=None):
         super().__init__(parent)
         self._brushes = brushes
+        self.store = store
         self.opts = opts
         self.tool = tool
         self._busy = False
@@ -1089,10 +1090,26 @@ class BrushSettings(QWidget):
         reset.setToolTip("Back to a plain round brush")
         reset.clicked.connect(self.reset)
         foot.addWidget(reset)
+        if store is not None:
+            sv = QPushButton("Save as Preset…")
+            sv.setObjectName("brushSettingsSave")
+            sv.setToolTip("Keep this brush (size, hardness and these settings) in the presets list")
+            sv.clicked.connect(self._save_preset)
+            foot.addWidget(sv)
         lay.addLayout(foot)
         self.load()
         opts.changed.connect(self._opts_changed)
         opts.colors_changed.connect(self._render)
+
+    def _save_preset(self):
+        # close the popup this panel sits in first, so the name dialog belongs to the main window
+        w = self.parentWidget()
+        while w is not None and not isinstance(w, QMenu):
+            w = w.parentWidget()
+        if w is not None:
+            w.hide()
+        top = w.parentWidget().window() if w is not None and w.parentWidget() is not None else self.window()
+        save_preset(self.store, self.opts, top)
 
     def _opts_changed(self):
         if not self._busy:
@@ -1157,3 +1174,176 @@ class BrushSettings(QWidget):
         p.end()
         pm.setDevicePixelRatio(dpr)
         self.preview.setPixmap(pm)
+
+
+# ------------------------------------------------------------ brush presets
+def _ask_name(parent, title, label, text=""):
+    """Ask for a name (tests replace this). None if cancelled."""
+    from PySide6.QtWidgets import QInputDialog
+    name, ok = QInputDialog.getText(parent, title, label, QLineEdit.Normal, text)
+    return name if ok else None
+
+
+def _confirm(parent, title, text, yes="OK"):
+    """Ask before something that can't be undone (tests replace this)."""
+    from PySide6.QtWidgets import QMessageBox
+    box = QMessageBox(QMessageBox.Question, title, text, QMessageBox.Cancel, parent)
+    ok = box.addButton(yes, QMessageBox.AcceptRole)
+    box.setDefaultButton(ok)
+    box.exec()
+    return box.clickedButton() is ok
+
+
+def _tell(parent, title, text):
+    from PySide6.QtWidgets import QMessageBox
+    QMessageBox.information(parent, title, text)
+
+
+def save_preset(store, opts, parent=None):
+    """Save the current brush as a preset of yours, asking for its name. Returns the name, or None."""
+    cur = store.match(opts)
+    name = cur if cur and store.is_user(cur) else ""
+    while True:
+        name = _ask_name(parent, "Save Brush Preset",
+                         "Name for this brush (its size, hardness and Brush Settings):", name)
+        if name is None:
+            return None
+        why = store.check_name(name)
+        if why:
+            _tell(parent, "Save Brush Preset", why)
+            continue
+        if store.is_user(name) and not _confirm(
+                parent, "Save Brush Preset", f"You already have a preset called “{name.strip()}”. Replace it?",
+                "Replace"):
+            continue
+        return store.save(name, opts)["name"]
+
+
+def rename_preset(store, old, parent=None):
+    new = old
+    while True:
+        new = _ask_name(parent, "Rename Brush Preset", "New name:", new)
+        if new is None or new.strip() == old:
+            return None
+        try:
+            store.rename(old, new)
+            return new.strip()
+        except ValueError as e:
+            _tell(parent, "Rename Brush Preset", str(e))
+
+
+def delete_preset(store, name, parent=None):
+    if _confirm(parent, "Delete Brush Preset", f"Delete the preset “{name}”? This can't be undone.", "Delete"):
+        store.delete(name)
+        return True
+    return False
+
+
+def preset_icon(store_preset, opts, tool, w=72, h=22):
+    """A small sample stroke for the presets menu."""
+    dpr = 2
+    t = theme.current
+    o = brushes.PresetOptions(opts, store_preset)
+    col = QColor(t["text"])
+    img = brushes.preview(_FullOpacity(o), tool, w * dpr, h * dpr, col)
+    pm = QPixmap.fromImage(img)
+    pm.setDevicePixelRatio(dpr)
+    return QIcon(pm)
+
+
+class _FullOpacity:
+    def __init__(self, o):
+        self._o = o
+        self.opacity = 1.0
+
+    def __getattr__(self, k):
+        return getattr(self._o, k)
+
+
+class BrushPresetButton(QPushButton):
+    """Options-bar button showing the brush preset in use; its menu picks, saves, renames and deletes presets."""
+
+    def __init__(self, store, opts, tool, parent=None, on_apply=None):
+        super().__init__(parent)
+        self.on_apply = on_apply
+        self.store = store
+        self.opts = opts
+        self.tool = tool
+        self.setObjectName("brushPresetButton")
+        self.setToolTip("Brush presets: pick a ready-made brush, or save the current one as your own")
+        m = QMenu(self)
+        m.setObjectName("brushPresetMenu")
+        m.aboutToShow.connect(self._fill_menu)
+        self.setMenu(m)
+        opts.changed.connect(self.refresh)
+        store.changed.connect(self.refresh)
+        self.refresh()
+
+    def refresh(self):
+        name = self.store.match(self.opts)
+        self.setText(name or "Custom")
+        self.setProperty("preset", name)
+
+    def pick(self, name):
+        if self.store.apply(name, self.opts) and self.on_apply:
+            self.on_apply()
+
+    def _fill_menu(self):
+        m = self.menu()
+        m.clear()
+        cur = self.store.match(self.opts)
+        # a list rather than menu items, so each preset can show a sample stroke
+        lst = QListWidget()
+        lst.setObjectName("brushPresetList")
+        lst.setIconSize(QSize(72, 22))
+        lst.setFrameShape(QListWidget.NoFrame)
+        lst.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+
+        def add(p):
+            it = QListWidgetItem(preset_icon(p, self.opts, self.tool), p["name"])
+            it.setData(Qt.UserRole, p["name"])
+            lst.addItem(it)
+            if p["name"] == cur:
+                it.setSelected(True)
+                lst.setCurrentItem(it)
+
+        for p in self.store.builtin:
+            add(p)
+        if self.store.user:
+            head = QListWidgetItem("Your presets")
+            head.setFlags(Qt.NoItemFlags)
+            f = head.font()
+            f.setBold(True)
+            head.setFont(f)
+            lst.addItem(head)
+            for p in self.store.user:
+                add(p)
+        if cur is None:
+            lst.clearSelection()
+        rows = lst.count()
+        lst.setFixedHeight(min(12, rows) * max(26, lst.sizeHintForRow(0)) + 4)
+        lst.setMinimumWidth(240)
+
+        def clicked(it):
+            n = it.data(Qt.UserRole)
+            if n:
+                m.hide()
+                self.pick(n)
+
+        lst.itemClicked.connect(clicked)
+        lst.itemActivated.connect(clicked)
+        wa = QWidgetAction(m)
+        wa.setDefaultWidget(lst)
+        m.addAction(wa)
+        self._list = lst
+        m.addSeparator()
+        a = m.addAction("Save as Preset…")
+        a.setObjectName("savePreset")
+        a.triggered.connect(lambda: save_preset(self.store, self.opts, self.window()))
+        ren = m.addMenu("Rename Preset")
+        dele = m.addMenu("Delete Preset")
+        for sub, fn in ((ren, rename_preset), (dele, delete_preset)):
+            sub.setEnabled(bool(self.store.user))
+            for p in self.store.user:
+                sub.addAction(p["name"]).triggered.connect(
+                    lambda c=False, n=p["name"], fn=fn: fn(self.store, n, self.window()))

@@ -3,11 +3,12 @@
 The canvas and the Brush Settings preview both place dabs with `walk`, so the preview shows what a stroke
 will look like.
 """
+import json
 import math
 import random
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QObject, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QImage, QPainter, QRadialGradient
 
 from .imageops import LAYER_FORMAT
@@ -265,3 +266,179 @@ class _Scaled:
 
     def __getattr__(self, k):
         return getattr(self._o, k)
+
+
+# ------------------------------------------------------------ presets
+# what a preset remembers: the brush size and hardness, and everything in Brush Settings
+PRESET_TYPES = {"size": int, "hardness": float, **TYPES}
+
+BUILTIN_PRESETS = [
+    {"name": "Hard Round", "size": 20, "hardness": 1.0},
+    {"name": "Soft Round", "size": 40, "hardness": 0.0},
+    {"name": "Soft Airbrush", "size": 60, "hardness": 0.0, "spacing": 0.05, "pressure_size": False,
+     "pressure_opacity": True},
+    {"name": "Inking Pen", "size": 6, "hardness": 1.0, "min_size": 0.1},
+    {"name": "Calligraphy", "size": 24, "hardness": 1.0, "angle": 45, "roundness": 0.2, "min_size": 0.3},
+    {"name": "Spray", "size": 6, "hardness": 0.6, "spacing": 0.25, "scatter": 3.0, "pressure_size": False},
+    {"name": "Stipple", "size": 10, "hardness": 1.0, "spacing": 1.5, "scatter": 0.5, "pressure_size": False},
+]
+
+
+def _full(p):
+    """A preset with every setting filled in (built-ins only list what differs from a plain round brush)."""
+    out = {"name": p["name"], "size": 20, "hardness": 0.8, **DEFAULTS}
+    out.update(p)
+    return out
+
+
+def preset_from(o, name):
+    return {"name": name, **{k: getattr(o, k) for k in PRESET_TYPES}}
+
+
+def _clean(p):
+    """A stored preset checked and converted, or None if it isn't usable."""
+    try:
+        name = str(p["name"]).strip()
+        if not name:
+            return None
+        out = _full({"name": name})
+        for k, typ in PRESET_TYPES.items():
+            if k in p:
+                v = p[k]
+                out[k] = (v in (True, "true", "1", 1)) if typ is bool else typ(v)
+        out["size"] = min(2000, max(1, out["size"]))
+        out["hardness"] = min(1.0, max(0.0, out["hardness"]))
+        out["roundness"] = min(1.0, max(0.05, out["roundness"]))
+        out["min_size"] = min(1.0, max(0.0, out["min_size"]))
+        out["spacing"] = min(5.0, max(0.01, out["spacing"]))
+        out["scatter"] = min(5.0, max(0.0, out["scatter"]))
+        return out
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def same(p, o):
+    """Whether the options are exactly this preset."""
+    for k, typ in PRESET_TYPES.items():
+        a, b = p[k], getattr(o, k)
+        if typ is float:
+            if abs(a - b) > 1e-4:
+                return False
+        elif a != b:
+            return False
+    return True
+
+
+class PresetStore(QObject):
+    """The built-in brush presets and the ones you save, kept in the settings file."""
+    changed = Signal()
+    KEY = "brushes/presets"
+
+    def __init__(self, settings):
+        super().__init__()
+        self.settings = settings
+        self.builtin = [_full(p) for p in BUILTIN_PRESETS]
+        self.user = []
+        raw = settings.value(self.KEY)
+        if raw:
+            try:
+                items = json.loads(raw)
+            except (TypeError, ValueError):
+                items = []
+            names = set()
+            for p in items if isinstance(items, list) else []:
+                p = _clean(p) if isinstance(p, dict) else None
+                if p and p["name"].lower() not in names and not self.is_builtin(p["name"]):
+                    names.add(p["name"].lower())
+                    self.user.append(p)
+
+    def all(self):
+        return self.builtin + self.user
+
+    def get(self, name):
+        for p in self.all():
+            if p["name"].lower() == name.strip().lower():
+                return p
+        return None
+
+    def is_builtin(self, name):
+        return any(p["name"].lower() == name.strip().lower() for p in self.builtin)
+
+    def is_user(self, name):
+        return any(p["name"].lower() == name.strip().lower() for p in self.user)
+
+    def match(self, o):
+        """The name of the preset the options are set to, or None."""
+        for p in self.all():
+            if same(p, o):
+                return p["name"]
+        return None
+
+    def apply(self, name, o):
+        p = self.get(name)
+        if p is None:
+            return False
+        o.set(**{k: p[k] for k in PRESET_TYPES})
+        return True
+
+    def check_name(self, name, renaming=None):
+        """Why this name can't be used for a new (or renamed) preset, or None."""
+        name = name.strip()
+        if not name:
+            return "Give the preset a name."
+        if len(name) > 60:
+            return "That name is too long."
+        if self.is_builtin(name):
+            return f"“{name}” is a built-in preset. Choose another name."
+        return None
+
+    def save(self, name, o):
+        """Save the options as a preset; one of yours with the same name is replaced."""
+        name = name.strip()
+        why = self.check_name(name)
+        if why:
+            raise ValueError(why)
+        p = _clean(preset_from(o, name))
+        for i, q in enumerate(self.user):
+            if q["name"].lower() == name.lower():
+                self.user[i] = p
+                break
+        else:
+            self.user.append(p)
+        self._store()
+        return p
+
+    def rename(self, old, new):
+        new = new.strip()
+        p = next((q for q in self.user if q["name"].lower() == old.strip().lower()), None)
+        if p is None:
+            raise ValueError(f"There's no preset of yours called “{old}”.")
+        why = self.check_name(new)
+        if why:
+            raise ValueError(why)
+        if new.lower() != p["name"].lower() and self.is_user(new):
+            raise ValueError(f"You already have a preset called “{new}”.")
+        p["name"] = new
+        self._store()
+
+    def delete(self, name):
+        n = len(self.user)
+        self.user = [q for q in self.user if q["name"].lower() != name.strip().lower()]
+        if len(self.user) != n:
+            self._store()
+
+    def _store(self):
+        self.settings.setValue(self.KEY, json.dumps(self.user))
+        self.settings.sync()
+        self.changed.emit()
+
+
+class PresetOptions:
+    """The options as a preset would set them (for drawing a preset's preview stroke)."""
+
+    def __init__(self, o, p):
+        self._o = o
+        self._p = p
+
+    def __getattr__(self, k):
+        return self._p[k] if k in self._p and k != "name" else getattr(self._o, k)

@@ -33,7 +33,7 @@ from .chrome import FloatPanel, ToolGroupButton, icon_file
 from .document import Document, mask_to_path, new_image, rect_path
 from .icons import app_icon, icon
 from .updater import UpdateChecker, current_version, install_root, launch_app_update, launch_installer
-from .panels import BrushSettings, ColorPanel, HistoryPanel, LayersPanel, PathsPanel
+from .panels import BrushPresetButton, BrushSettings, ColorPanel, HistoryPanel, LayersPanel, PathsPanel
 from . import brushes
 
 TOOLS = {
@@ -179,6 +179,7 @@ class MainWindow(QMainWindow):
         self.settings = settings()
         self.opts = ToolOptions()
         self._load_tool_settings()
+        self.brush_presets = brushes.PresetStore(self.settings)
         self.theme_mode = self.settings.value("theme", "system")
         theme.apply(QApplication.instance(), self.theme_mode)
         self.setWindowIcon(app_icon())
@@ -1029,6 +1030,10 @@ class MainWindow(QMainWindow):
                 bar.addAction(a)
 
         if tool in PAINT_TOOLS:
+            if brushes.shaped(tool):
+                # the Size and Hardness boxes are rebuilt to show the preset's (after the menu closes)
+                bar.addWidget(BrushPresetButton(self.brush_presets, o, tool,
+                                                on_apply=lambda: QTimer.singleShot(0, self._build_options)))
             spin("Size", 1, 2000, o.size, " px", lambda v: o.set(size=v), slider=True)
             if tool != "pencil":
                 spin("Hardness", 0, 100, o.hardness * 100, "%", lambda v: o.set(hardness=v / 100))
@@ -1038,7 +1043,7 @@ class MainWindow(QMainWindow):
                 b.setToolTip("Spacing, angle, roundness, scatter and pen pressure")
                 m = QMenu(b)
                 wa = QWidgetAction(m)
-                wa.setDefaultWidget(BrushSettings(o, tool))
+                wa.setDefaultWidget(BrushSettings(o, tool, store=self.brush_presets))
                 m.addAction(wa)
                 b.setMenu(m)
                 bar.addWidget(b)
