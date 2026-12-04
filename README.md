@@ -151,6 +151,10 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
   Auto Levels, Desaturate, Sepia, Invert, Threshold, Posterize
 - Gaussian / Box / Motion blur, Sharpen, Unsharp Mask, Add Noise, Median, Pixelate, Emboss,
   Find Edges, Vignette
+- **Liquify** (*Filter → Liquify…*, Ctrl+Shift+X): a window of its own where you paint with Forward Warp,
+  Reconstruct, Twirl, Pucker and Bloat (Alt reverses the last three). Brush size, density and pressure, pen
+  pressure from a tablet, undo for each stroke, Restore All, and zoom and pan. Applied to the selection or the
+  whole layer as one undo step
 
 **Image**
 - Image size (smooth or pixel-art resampling), canvas size with anchor, rotate / flip, crop to selection,
@@ -224,6 +228,7 @@ existing installs take the full installer instead.
 .\.venv\Scripts\python tests\pathxform_test.py     # Free Transform for paths
 .\.venv\Scripts\python tests\brushes_test.py       # brush settings and pen pressure
 .\.venv\Scripts\python tests\presets_test.py       # brush presets
+.\.venv\Scripts\python tests\liquify_test.py       # Filter > Liquify
 .\.venv\Scripts\python tests\updater_test.py       # update checks and downloads, against a local fake GitHub
 .\.venv\Scripts\python tests\update_apply_test.py  # the real update helper on a copy of dist\EaselApp
 ```

@@ -329,6 +329,7 @@ class MainWindow(QMainWindow):
         self.act_fill_bg = A("Fill with &Background Colour", lambda: self.fill_selection(True), "Ctrl+Backspace")
         self.act_stroke = A("&Stroke Selection…", self.stroke_selection)
         self.act_caf = A("Content-&Aware Fill…", self.content_aware_fill, "Shift+Backspace")
+        self.act_liquify = A("&Liquify…", self.liquify, "Ctrl+Shift+X")
         # paths
         self.act_fill_path = A("Fill &Path", self.fill_path)
         self.act_stroke_path = A("Stro&ke Path…", self.stroke_path)
@@ -567,6 +568,8 @@ class MainWindow(QMainWindow):
         s.addSeparator()
         s.addActions([self.act_path_sel, self.act_sel_path])
         fl = m.addMenu("Fi&lter")
+        fl.addAction(self.act_liquify)
+        fl.addSeparator()
         blur = fl.addMenu("&Blur")
         blur.addActions([self.adjust_actions[k] for k in ("gaussian", "box", "motion")])
         sharp = fl.addMenu("&Sharpen")
@@ -2190,6 +2193,29 @@ class MainWindow(QMainWindow):
             v._commit(title, result.get("img"))
         else:
             v._cancel_preview()
+
+    @_need_doc
+    def liquify(self):
+        """Filter > Liquify: push, twirl, pucker and bloat the layer's pixels in a window of its own."""
+        from .liquifydlg import LiquifyDialog
+        tgt = self._filter_target()
+        if tgt is None:
+            return
+        arr, mask = tgt
+        if mask is not None and not mask.any():
+            self.hint("The selection is empty.")
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            dd = LiquifyDialog(self, arr, self.settings, mask)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if dd.exec() != dlg.QDialog.Accepted:
+            return
+        out = dd.result_array()
+        if out is None:
+            return
+        self.view._commit("Liquify", ops.to_qimage(ops.apply_masked(arr, out, mask)))
 
     @_need_doc
     def instant(self, key):
