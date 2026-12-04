@@ -10,6 +10,7 @@ from PySide6.QtGui import QImage, QImageReader, QPainter
 
 from .document import BLEND_ORA, ORA_BLEND, PASS, Document, Layer, new_group, new_image, new_mask
 from . import adjustments as adjlib
+from . import fills as filllib
 from . import fx as fxlib
 from . import paths as pathlib
 from . import text as textlib
@@ -74,6 +75,7 @@ MASK_ATTR, MASK_ON_ATTR = f"{{{EASEL_NS}}}mask", f"{{{EASEL_NS}}}mask-enabled"
 TEXT_ATTR = f"{{{EASEL_NS}}}text"     # a text layer's settings as JSON (other programs see its pixels)
 FX_ATTR = f"{{{EASEL_NS}}}effects"   # the layer style as JSON (other programs show the layer without it)
 ADJ_ATTR = f"{{{EASEL_NS}}}adjustment"  # an adjustment layer's kind and settings (elsewhere: an empty layer)
+FILL_ATTR = f"{{{EASEL_NS}}}fill"      # a fill layer's kind and settings (other programs see its pixels)
 COLLAPSED_ATTR = f"{{{EASEL_NS}}}collapsed"  # a group folded away in the Layers panel
 CLIP_ATTR = f"{{{EASEL_NS}}}clip"     # clipping mask (other programs show the layer unclipped)
 GUIDES_ATTR = f"{{{EASEL_NS}}}guides"  # guide lines as JSON [["h", y], ["v", x], ...] on <image>
@@ -131,6 +133,8 @@ def save_ora(doc, path):
                 attrs[FX_ATTR] = fxlib.to_json(l.effects)
             if l.adjust is not None:
                 attrs[ADJ_ATTR] = adjlib.to_json(l.adjust)
+            if l.fill is not None:
+                attrs[FILL_ATTR] = filllib.to_json(l.fill)
             if l.clip:
                 attrs[CLIP_ATTR] = "true"
             ET.SubElement(stack, "layer", attrs)
@@ -210,6 +214,14 @@ def load_ora(path):
                         except (ValueError, TypeError, AttributeError):
                             layer.adjust = None
                         if layer.adjust is not None:
+                            if layer.mask is None:
+                                layer.mask = new_mask(w, h)
+                            layer.edit_mask = True
+                    fl = el.get(FILL_ATTR)
+                    if fl and layer.adjust is None:
+                        layer.fill = filllib.from_json(fl)      # None if unreadable: it stays as pixels
+                        if layer.fill is not None:
+                            layer.image = filllib.render(layer.fill, w, h)
                             if layer.mask is None:
                                 layer.mask = new_mask(w, h)
                             layer.edit_mask = True

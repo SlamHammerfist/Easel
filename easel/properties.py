@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import adjustments as adjlib
+from . import fills as filllib
 
 # quick actions for each kind of layer: (action key, button text)
 QUICK = {
@@ -21,6 +22,8 @@ QUICK = {
     "text": [("edit_text", "Edit Text…"), ("rasterize_text", "Rasterize"), ("transform", "Free Transform"),
              ("layer_style", "Layer Style…")],
     "adjust": [("edit_adjust", "Edit Adjustment…"), ("mask_select", "Load Mask")],
+    "fill": [("edit_fill", "Edit Fill…"), ("rasterize_fill", "Rasterize"), ("layer_style", "Layer Style…"),
+             ("mask_select", "Load Mask")],
     "group": [("ungroup", "Ungroup"), ("layer_style", "Layer Style…")],
 }
 # a pixel or text layer's mask: one button to add it, or two to work with it
@@ -35,6 +38,8 @@ def layer_kind(l):
         return "group"
     if l.adjust is not None:
         return "adjust"
+    if l.fill is not None:
+        return "fill"
     if l.text is not None:
         return "text"
     return "pixel"
@@ -124,11 +129,13 @@ class PropertiesPanel(QScrollArea):
             l = d.layer
             kind = layer_kind(l)
             title = {"pixel": "Pixel Layer", "text": "Text Layer", "group": "Group",
-                     "adjust": "Adjustment Layer"}[kind]
+                     "adjust": "Adjustment Layer", "fill": "Fill Layer"}[kind]
             if kind == "adjust":
                 title += ": " + adjlib.LAYER_KINDS.get(l.adjust["kind"], l.adjust["kind"])
+            if kind == "fill":
+                title += ": " + filllib.title(l.fill)
             self._head(title)
-            if kind != "adjust":
+            if kind not in ("adjust", "fill"):
                 self._section("Transform")
                 if l.editing_mask:
                     self._note("You're editing the layer mask. Click the layer's thumbnail in the Layers panel to "

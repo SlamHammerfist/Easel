@@ -2764,7 +2764,7 @@ class CanvasView(QAbstractScrollArea):
                 p.drawImage(delta, src)
                 p.end()
                 moved.append(out)
-            if l.adjust is not None:
+            if l.adjust is not None or l.fill is not None:
                 ov[j] = moved[1]                       # its mask is what's being edited
             elif moved[1] is not None:
                 ov[j] = (moved[0], moved[1])

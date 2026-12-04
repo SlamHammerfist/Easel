@@ -1,5 +1,4 @@
-"""Content-aware fill: the algorithm (structure carried through, outside untouched, cancel, edge cases)
-and Edit > Content-Aware Fill in the app (dialog options, new layer, locked transparency, undo)."""
+"""Fill layers: solid colour, gradient and pattern layers, their window, and keeping them through edits and files."""
 import os
 import sys
 import tempfile
@@ -9,17 +8,21 @@ os.environ["EASEL_SETTINGS"] = os.path.join(tempfile.mkdtemp(), "settings.ini") 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import numpy as np
-from PySide6.QtCore import QRectF, QTimer
-from PySide6.QtGui import QPainterPath
+from PySide6.QtCore import QPoint, QPointF, QRect, Qt, QTimer
+from PySide6.QtGui import QColor, QPainterPath, QTransform
 from PySide6.QtWidgets import QApplication
 
 app = QApplication([])
 
-from easel import dialogs as dlg
+from easel import fills as F
+from easel import fileio
+from easel import gradienteditor as GE
+from easel import gradients as G
 from easel import imageops as ops
 from easel.app import MainWindow
 from easel.document import Document, new_image
-from easel.fill import content_aware_fill
+from easel.filldialog import FillDialog
+from easel.properties import layer_kind
 
 passed = failed = 0
 
@@ -33,228 +36,350 @@ def check(ok, name):
         print("FAIL:", name)
 
 
-def stripes(h, w, seed=0, noise=6):
-    rng = np.random.default_rng(seed)
-    y, x = np.mgrid[0:h, 0:w]
-    s = ((x // 10) % 2).astype(np.float32)
-    a = np.zeros((h, w, 4), np.uint8)
-    a[..., 0] = np.clip(60 + 140 * s + rng.normal(0, noise, (h, w)), 0, 255)
-    a[..., 1] = np.clip(80 + 60 * y / h + rng.normal(0, noise, (h, w)), 0, 255)
-    a[..., 2] = np.clip(200 - 140 * s + rng.normal(0, noise, (h, w)), 0, 255)
-    a[..., 3] = 255
-    return a
+def px(img, x, y):
+    return tuple(int(v) for v in ops.to_array(img)[y, x])
 
 
-def disc(h, w, cy, cx, r):
-    y, x = np.mgrid[0:h, 0:w]
-    return (y - cy) ** 2 + (x - cx) ** 2 < r * r
+# ---------------------------------------------------------------- the model
+for k in F.KINDS:
+    f = F.new(k, fg="#ff0000", bg="#0000ff")
+    check(F.from_json(F.to_json(f)) == f, f"a {k} fill survives JSON")
+check(F.from_json("nope") is None and F.from_json('{"kind": "plaid"}') is None, "bad JSON gives None")
+p = F.from_json({"kind": "gradient", "params": {"style": "zigzag", "angle": "x", "scale": 5000,
+                                                 "gradient": {"colors": "bad"}}})["params"]
+check(p["style"] == "linear" and p["angle"] == 90 and p["scale"] == 1000 and p["gradient"]["colors"],
+      "bad settings get sensible values")
+check(F.new("pattern", {"pattern": "Nope"})["params"]["pattern"] == "Checkerboard", "an unknown pattern is replaced")
+try:
+    F.new("plaid")
+    check(False, "an unknown kind is refused")
+except ValueError:
+    check(True, "an unknown kind is refused")
+check(F.new("solid", fg="#ff0000")["params"]["color"] == "#ff0000", "a new colour fill takes the foreground colour")
+gp = F.new("gradient", fg="#ff0000", bg="#0000ff")["params"]
+check([c for _, c in gp["gradient"]["colors"]] == ["#ff0000", "#0000ff"], "a new gradient fill fixes in the colours")
+check(F.title(F.new("pattern")) == "Pattern Fill" and F.summary(F.new("solid", fg="#123456")) == "#123456",
+      "titles and summaries")
+
+a = F.render_array(F.new("solid", {"color": "#336699"}), 7, 5)
+check(a.shape == (5, 7, 4) and (a == (0x33, 0x66, 0x99, 255)).all(), "a colour fill is that colour everywhere")
 
 
-def err(a, b, m):
-    return float(np.abs(a[m].astype(int) - b[m].astype(int))[:, :3].mean())
+def grad(**kw):
+    p = dict(F.default_params("gradient"), gradient=G.builtin("Black to White"), dither=False)
+    p.update(kw)
+    return F.render_array(F.new("gradient", p), 100, 60)
 
 
-# ------------------------------------------------------------------ the algorithm
-truth = stripes(240, 320)
-hole = disc(240, 320, 120, 160, 40)
-bad = truth.copy()
-bad[hole] = (255, 0, 255, 255)
-out = content_aware_fill(bad, hole)
-check(out.shape == bad.shape and out.dtype == np.uint8, "same shape and type")
-check((out[~hole] == bad[~hole]).all(), "pixels outside the area are untouched")
-check(not ((out[hole][:, 0] == 255) & (out[hole][:, 1] == 0)).any(), "none of the old content is left")
-check(err(out, truth, hole) < 15, f"the stripes carry through the area (error {err(out, truth, hole):.1f})")
-# a column of the filled area alternates like the stripes do
-row = out[120, 125:195, 0].astype(int)
-check(((row > 130).sum() > 20) and ((row < 130).sum() > 20), "both stripe colours appear in the fill")
-check(content_aware_fill(bad, hole, seed=1).tobytes() == out.tobytes(), "the same seed gives the same result")
+a = grad()
+check(a[0, 50, 0] > 250 and a[-1, 50, 0] < 5, "90°: black at the bottom, white at the top")
+a = grad(angle=0)
+check(a[30, 0, 0] < 5 and a[30, -1, 0] > 250 and abs(int(a[30, 50, 0]) - 128) < 5, "0°: left to right")
+check(grad(angle=0, reverse=True)[30, 0, 0] > 250, "Reverse turns it round")
+check(grad(angle=180)[30, 0, 0] > 250, "180°: right to left")
+a = grad(angle=0, scale=50)
+check(a[30, 20, 0] < 5 and a[30, 80, 0] > 250 and abs(int(a[30, 50, 0]) - 128) < 5, "a smaller scale is steeper")
+a = grad(angle=0, offset_x=25)
+check(abs(int(a[30, 75, 0]) - 128) < 5, "an offset moves the centre")
+a = grad(style="radial")
+check(a[30, 50, 0] < 5 and a[0, 0, 0] > 245, "radial: from the middle out")
+a = grad(style="reflected", angle=0)
+check(a[30, 50, 0] < 5 and a[30, 0, 0] > 245 and a[30, -1, 0] > 245, "reflected: both ways from the middle")
+a = grad(style="diamond")
+check(a[30, 50, 0] < 5 and a[0, 50, 0] < a[0, 0, 0], "diamond")
+a = grad(style="angle", angle=0)
+check(a[29, 99, 0] < 15 and a[31, 99, 0] > 240 and abs(int(a[5, 50, 0]) - 64) < 10,
+      "angle: once round, anticlockwise from the angle")
+fade = G.make("Fade", [[0, "#ff0000"], [1, "#ff0000"]], [[0, 1.0], [1, 0.0]])
+a = grad(gradient=fade, angle=0)
+check(a[30, 0, 3] > 250 and a[30, -1, 3] < 5 and a[30, -1, 0] > 250, "a gradient's opacity carries over")
+d1 = F.render_array(F.new("gradient", dict(F.default_params("gradient"), dither=True)), 80, 80)
+d2 = F.render_array(F.new("gradient", dict(F.default_params("gradient"), dither=True)), 80, 80)
+check((d1 == d2).all() and len(np.unique(d1[:, 40, 0])) > 50, "dither is the same every time")
 
-# soft edges blend
-soft = hole.astype(np.float32) * 0.5
-half = content_aware_fill(bad, soft)
-check(np.abs(half[hole].astype(int) - (bad[hole].astype(int) + out[hole].astype(int)) / 2).max() <= 40,
-      "a half-strength mask blends halfway")
+for name in F.PATTERNS:
+    t = F.pattern_tile(name, 16)
+    check(t.shape == (16, 16) and 0.03 < t.mean() < 0.97, f"the {name} tile has shapes and gaps")
+pat = dict(F.default_params("pattern", "#ff0000", "#0000ff"), pattern="Checkerboard", scale=25.0)   # 8 px tiles
+a = F.render_array(F.new("pattern", pat), 40, 24)
+check(tuple(a[1, 1]) == (0, 0, 255, 255) and tuple(a[1, 5]) == (255, 0, 0, 255) and tuple(a[1, 9]) == (0, 0, 255, 255),
+      "a pattern repeats across the canvas in its two colours")
+a = F.render_array(F.new("pattern", dict(pat, transparent=True)), 40, 24)
+check(a[1, 1, 3] == 0 and tuple(a[1, 5]) == (255, 0, 0, 255), "Transparent background leaves the gaps empty")
+a = F.render_array(F.new("pattern", dict(pat, scale=50.0)), 40, 24)
+check(tuple(a[1, 9]) == (255, 0, 0, 255), "Scale makes the tiles bigger")
 
-# nothing to fill
-check(content_aware_fill(bad, np.zeros_like(hole)) is bad, "an empty mask returns the image itself")
+# ---------------------------------------------------------------- in a document
+d = Document(80, 60, "#ffffff")
+blue = F.new("solid", {"color": "#0000ff"})
+l = d.add_fill_layer(blue)
+check(l.fill == blue and l.name == "Color Fill 1" and d.layer is l and l.mask is not None and l.editing_mask,
+      "a new fill layer: named, on top, with a mask that's edited")
+check(px(d.composite(), 10, 10)[:3] == (0, 0, 255), "it fills the whole canvas")
+check(d.history_labels()[0][-1] == "New Color Fill Layer", "one undo step")
+l.fill["params"]["color"] = "#000000"
+check(blue["params"]["color"] == "#0000ff", "it keeps its own copy of the settings")
+l.fill["params"]["color"] = "#0000ff"
+check(layer_kind(l) == "fill", "the Properties panel knows it's a fill layer")
 
-# an area at the image's edge
-edge = disc(240, 320, 230, 5, 30)
-bad2 = truth.copy()
-bad2[edge] = (255, 0, 255, 255)
-out2 = content_aware_fill(bad2, edge)
-check(err(out2, truth, edge) < 15, f"an area at the edge fills (error {err(out2, truth, edge):.1f})")
+red = F.new("solid", {"color": "#ff0000"})
+d.set_fill(red)
+check(px(d.composite(), 10, 10)[:3] == (255, 0, 0) and d.history_labels()[0][-1] == "Edit Color Fill",
+      "changing it redraws it")
+d.set_fill(red)
+check(d.history_labels()[0][-1] == "Edit Color Fill" and len(d.history_labels()[0]) == 3, "no change, no undo step")
+d.undo()
+check(d.layer.fill["params"]["color"] == "#0000ff" and px(d.composite(), 10, 10)[:3] == (0, 0, 255), "undo")
+d.redo()
+check(d.layer.fill["params"]["color"] == "#ff0000", "redo")
+d.set_fill(F.new("gradient"), label="Change Fill")
+check(d.layer.fill["kind"] == "gradient" and d.layer.name == "Color Fill 1", "it can change kind")
+d.undo()
 
-# the whole image selected: no texture to sample, but no crash, and something sensible
-allm = np.ones((40, 50), bool)
-flat = np.full((40, 50, 4), 128, np.uint8)
-out3 = content_aware_fill(flat, allm)
-check(out3.shape == flat.shape, "the whole image selected doesn't crash")
+# painting goes to the mask
+l = d.layer
+black = new_image(80, 60, "#000000")
+d.checkpoint("Paint")
+d.set_layer_image(black)
+check(d.layer.fill is not None and px(d.layer.image, 5, 5)[:3] == (255, 0, 0) and
+      px(d.composite(), 5, 5)[:3] == (255, 255, 255), "painting changes the mask, not the fill")
+d.undo()
+check(not d.delete_mask() and d.layer.mask is not None, "its mask can't be deleted")
+d.set_edit_mask(False)
+check(d.layer.editing_mask, "or stop being edited")
 
-# a small image (smaller than the pyramid's limit)
-small = stripes(20, 20)
-sm = disc(20, 20, 10, 10, 4)
-out4 = content_aware_fill(small, sm)
-check((out4[~sm] == small[~sm]).all() and err(out4, small, sm) < 60, "a tiny image fills")
+# with a selection
+pp = QPainterPath()
+pp.addRect(0, 0, 40, 60)
+d.set_selection(pp)
+g = d.add_fill_layer(F.new("solid", {"color": "#00ff00"}))
+comp = d.composite()
+check(px(comp, 10, 10)[:3] == (0, 255, 0) and px(comp, 60, 10)[:3] == (255, 0, 0) and d.selection is None,
+      "with a selection, it shows only there (and the selection is used up)")
+check(g.name == "Color Fill 2", "names count up")
 
-# transparent pixels: premultiplied, so no colour fringes from transparent areas
-ta = truth.copy()
-ta[:, :100, 3] = 0
-ta[:, :100, :3] = (0, 255, 0)
-tout = content_aware_fill(ta, hole)
-check(tout[hole][:, 3].min() == 255 and not ((tout[hole][:, 1] > 200) & (tout[hole][:, 0] < 50)).any(),
-      "transparent areas don't leak their hidden colour")
+# blend modes and opacity work as on any layer
+d.set_layer_props(d.active, "Opacity", opacity=0.5)
+check(abs(px(d.composite(), 10, 10)[0] - 128) <= 2, "opacity")
+d.undo()
 
-# sampling limited to an area
-smp = np.zeros_like(hole)
-smp[:, 200:] = True
-lim = content_aware_fill(bad, hole, sample=smp)
-check(err(lim, truth, hole) < 20, "a sampling area still fills well")
+# transforms
+d2 = Document(40, 30, "#ffffff")
+d2.add_fill_layer(F.new("gradient", dict(F.default_params("gradient"), gradient=G.builtin("Black to White"),
+                                         angle=0.0, dither=False)))
+d2.resize_image(80, 60)
+check(d2.layer.image.size().width() == 80 and px(d2.layer.image, 0, 30)[0] < 5 and px(d2.layer.image, 79, 30)[0] > 250,
+      "Image Size redraws the fill at the new size")
+d2.resize_canvas(100, 60, 0, 0.5, fill="#ff0000")
+check(px(d2.layer.image, 99, 30)[0] > 250 and px(d2.layers[0].image, 99, 30)[:3] == (255, 0, 0),
+      "Canvas Size: the fill still covers everything")
+d2.crop(QRect(50, 0, 50, 60))
+check(d2.width == 50 and px(d2.layer.image, 0, 30)[0] < 5, "Crop redraws it across what's left")
+d2.rotate(90)
+check(d2.layer.image.width() == 60 and d2.layer.image.height() == 50, "Rotate too")
+d2.undo()
+d2.undo()
+check(d2.width == 100 and px(d2.layer.image, 0, 30)[0] < 5, "and undo puts it back")
 
-# cancel
-calls = []
-check(content_aware_fill(bad, hole, progress=lambda f: calls.append(f) or False) is None, "cancelling returns None")
-calls2 = []
-content_aware_fill(bad, hole, progress=lambda f: calls2.append(f) or True)
-check(len(calls2) > 3 and calls2[-1] >= 0.99 and calls2 == sorted(calls2), "progress goes up to the end")
+# moving one moves its mask
+d3 = Document(60, 40, "#ffffff")
+pp = QPainterPath()
+pp.addRect(0, 0, 20, 40)
+d3.set_selection(pp)
+d3.add_fill_layer(F.new("solid", {"color": "#000000"}))
+before = d3.layer.image
+d3.transform_layer(QTransform.fromTranslate(30, 0), "Move", smooth=False)
+comp = d3.composite()
+check(d3.layer.image.cacheKey() == before.cacheKey() and px(comp, 55, 5)[:3] == (255, 255, 255) and
+      px(comp, 35, 5)[:3] == (0, 0, 0), "moving it moves the mask (the fill stays put)")
+d3.undo()
+gr = d3.group_layer()
+d3.transform_layer(QTransform.fromTranslate(30, 0), "Move", smooth=False)
+check(d3.layers[d3.active - 1].image.cacheKey() == before.cacheKey() and px(d3.composite(), 35, 5)[:3] == (0, 0, 0),
+      "in a group too")
+d3.undo()
+d3.undo()
 
-# ------------------------------------------------------------------ the app
+# merging
+d4 = Document(30, 20, "#ffffff")
+d4.add_fill_layer(F.new("solid", {"color": "#ff0000"}))
+d4.merge_down()
+check(len(d4.layers) == 1 and d4.layer.fill is None and px(d4.layer.image, 5, 5)[:3] == (255, 0, 0),
+      "Merge Down: a fill layer merges into the layer below")
+d4.undo()
+d4.add_layer()
+d4.merge_down()
+check(d4.layer.fill is None and not d4.layer.editing_mask and d4.layer.mask is not None,
+      "merging into a fill layer makes it pixels")
+d4.undo()
+d4.set_active(1)
+check(d4.rasterize_fill() and d4.layer.fill is None and not d4.layer.editing_mask and d4.layer.mask is not None and
+      px(d4.layer.image, 5, 5)[:3] == (255, 0, 0), "Rasterize Fill Layer keeps its pixels and mask")
+check(not d4.rasterize_fill(), "only on fill layers")
+d4.undo()
+d4.duplicate_layer()
+d4.set_fill(F.new("solid", {"color": "#00ff00"}))
+check(d4.layers[1].fill["params"]["color"] == "#ff0000", "a copy has its own settings")
+
+# saving
+path = os.path.join(tempfile.mkdtemp(), "fill.ora")
+d5 = Document(50, 40, "#ffffff")
+pp = QPainterPath()
+pp.addRect(0, 0, 25, 40)
+d5.set_selection(pp)
+pf = F.new("pattern", dict(F.default_params("pattern", "#112233", "#ddeeff"), pattern="Polka Dots"))
+d5.add_fill_layer(pf)
+fileio.save_ora(d5, path)
+back = fileio.load_ora(path)
+bl = back.layers[-1]
+check(bl.fill == pf and bl.editing_mask and ops.to_array(bl.image).tobytes() == ops.to_array(d5.layer.image).tobytes(),
+      "it saves and loads as a fill layer")
+check(px(back.composite(), 40, 20)[:3] == (255, 255, 255), "with its mask")
+import zipfile
+import xml.etree.ElementTree as ET
+src = os.path.join(os.path.dirname(path), "bad.ora")
+with zipfile.ZipFile(path) as zin, zipfile.ZipFile(src, "w") as zout:
+    for it in zin.infolist():
+        data = zin.read(it.filename)
+        if it.filename == "stack.xml":
+            data = data.replace(b'&quot;pattern&quot;', b'&quot;plaid&quot;', 1)
+        zout.writestr(it, data)
+bad = fileio.load_ora(src)
+check(bad.layers[-1].fill is None and px(bad.layers[-1].image, 1, 1)[3] == 255,
+      "an unreadable fill loads as pixels")
+
+# ---------------------------------------------------------------- the window
+dd = FillDialog(None, F.new("solid", {"color": "#123456"}))
+check(dd.values() == F.new("solid", {"color": "#123456"}), "the colour window starts at the layer's colour")
+dd.picker.setCurrentColor(QColor("#abcdef"))
+check(dd.values()["params"]["color"] == "#abcdef", "and returns the new one")
+got = []
+dd.preview.connect(got.append)
+dd.timer.stop()
+dd._emit()
+check(got and got[-1]["params"]["color"] == "#abcdef", "it's previewed")
+dd.show_preview.setChecked(False)
+dd.timer.stop()
+dd._emit()
+check(got[-1] == {}, "or not, with Preview off")
+
+store = G.GradientStore(None)
+gfill = F.new("gradient", dict(F.default_params("gradient"), gradient=G.builtin("Sunset"), style="radial",
+                               angle=45.0, scale=150.0, reverse=True, offset_x=10.0))
+dd = FillDialog(None, gfill, store, "#ff0000", "#0000ff")
+check(dd.values() == gfill, "the gradient window shows all the settings")
+dd.style.setCurrentIndex(dd.style.findData("angle"))
+dd.angle.setValue(-30)
+dd.scale.setValue(80)
+dd.reverse.setChecked(False)
+dd.dither.setChecked(False)
+dd.offset_y.setValue(-20)
+v = dd.values()["params"]
+check(v["style"] == "angle" and v["angle"] == -30 and v["scale"] == 80 and not v["reverse"] and not v["dither"] and
+      v["offset_y"] == -20, "and changes them")
+dd.button.set_gradient(G.builtin("Foreground to Background"))
+check([c for _, c in dd.values()["params"]["gradient"]["colors"]] == ["#ff0000", "#0000ff"],
+      "a Foreground / Background preset is fixed to the current colours")
+dd.offset_x.setValue(40)
+from PySide6.QtWidgets import QPushButton
+[b for b in dd.findChildren(QPushButton) if b.text() == "Centre"][0].click()
+check(dd.values()["params"]["offset_x"] == 0, "Centre puts the offset back")
+
+pfill = F.new("pattern", dict(F.default_params("pattern", "#111111", "#eeeeee"), pattern="Bricks", scale=200.0))
+dd = FillDialog(None, pfill)
+check(dd.values() == pfill and dd.pattern.count() == len(F.PATTERNS), "the pattern window lists every pattern")
+dd.swap_colours()
+v = dd.values()["params"]
+check(v["color1"] == "#eeeeee" and v["color2"] == "#111111", "Swap swaps the colours")
+GE.pick_colour = lambda c, parent: QColor("#00ff00")
+dd.color1.click()
+GE.pick_colour = None
+check(dd.values()["params"]["color1"] == "#00ff00", "clicking a colour chooses another")
+dd.transparent.setChecked(True)
+check(dd.values()["params"]["transparent"] and not dd.color2.isEnabled(), "Transparent background")
+
+# ---------------------------------------------------------------- in the app
 win = MainWindow()
-win.resize(1300, 850)
-win.settings.setValue("auto_update", False)
+win.resize(1100, 700)
 win.show()
-app.processEvents()
+check([a.text().replace("&", "") for a in win.fill_menu.actions()] == ["Solid Color…", "Gradient…", "Pattern…"],
+      "Layer > New Fill Layer")
+pa = [a for a in win.fill_adjust_menu.actions() if not a.isSeparator()]
+check(pa[:3] == list(win.fill_layer_actions.values()) and win.adjust_layer_actions["levels"] in pa,
+      "the Layers panel's button offers fill and adjustment layers")
+dw = Document(120, 80, "#ffffff")
+win.add_document(dw)
 
 
-def make_doc():
-    d = Document(320, 240, "#ffffff")
-    d.layers[0].image = ops.to_qimage(bad.copy())
-    return d
+def run_fill(trigger, work, accept=True):
+    def go():
+        w = [x for x in QApplication.topLevelWidgets() if isinstance(x, FillDialog) and x.isVisible()]
+        if not w:
+            QTimer.singleShot(20, go)
+            return
+        work(w[0])
+        w[0].timer.stop()
+        w[0]._emit()
+        app.processEvents()
+        w[0].accept() if accept else w[0].reject()
+    QTimer.singleShot(0, go)
+    trigger()
 
-
-def select_disc(d):
-    path = QPainterPath()
-    path.addEllipse(QRectF(160 - 42, 120 - 42, 84, 84))
-    d.set_selection(path)
-
-
-def on_dialog(fn):
-    def run():
-        w = QApplication.activeModalWidget()
-        if isinstance(w, dlg.ContentAwareFillDialog):
-            fn(w)
-        else:
-            QTimer.singleShot(20, run)
-    QTimer.singleShot(0, run)
-
-
-doc = make_doc()
-win.add_document(doc)
-app.processEvents()
-check(not win.act_caf.isEnabled(), "needs a selection")
-select_disc(doc)
-win._update_actions()
-check(win.act_caf.isEnabled(), "enabled with a selection")
-check(win.act_caf.shortcut().toString() == "Shift+Backspace", "Shift+Backspace")
 
 seen = {}
 
 
-def accept_defaults(w):
-    seen["values"] = w.values()
-    w.accept()
+def pick_green(dd):
+    dd.picker.setCurrentColor(QColor("#00ff00"))
+    dd.timer.stop()
+    dd._emit()
+    seen["preview"] = px(dw.composite(), 5, 5)[:3]
 
 
-n0 = len(doc.undo_stack)
-on_dialog(accept_defaults)
-win.act_caf.trigger()
+run_fill(lambda: win.fill_layer_actions["solid"].trigger(), pick_green)
+check(seen.get("preview") == (0, 255, 0), "the canvas shows it while you choose")
+check(dw.layer.fill == F.new("solid", {"color": "#00ff00"}) and px(dw.composite(), 5, 5)[:3] == (0, 255, 0),
+      "Solid Color… adds a colour fill layer")
+check(dw.history_labels()[0][-1] == "New Color Fill Layer" and len(dw.history_labels()[0]) == 2,
+      "as one undo step")
 app.processEvents()
-check(seen["values"] == dict(all_layers=False, whole=False, expand=2, new_layer=False), "the defaults")
-res = ops.to_array(doc.layers[0].image)
-check(err(res, truth, hole) < 15, "the layer is filled")
-check(doc.undo_stack[-1][0] == "Content-Aware Fill" and len(doc.undo_stack) == n0 + 1, "as one undo step")
-check(doc.selection is not None, "the selection stays")
-doc.undo()
-check((ops.to_array(doc.layers[0].image) == bad).all(), "undo brings the old pixels back")
+check(win.act_edit_fill.isEnabled() and win.act_rasterize_fill.isEnabled() and win.act_layer_style.isEnabled() and
+      not win.act_mask_delete.isEnabled() and not win.act_edit_adjust.isEnabled(), "the Layer menu fits a fill layer")
+win.properties.refresh()
+from PySide6.QtWidgets import QLabel
+titles = [w.text() for w in win.properties.widget().findChildren(QLabel) if w.objectName() == "propertiesTitle"]
+check(titles == ["Fill Layer: Color Fill"], "Properties says what it is")
+check("quick_edit_fill" in win.properties.buttons and "quick_rasterize_fill" in win.properties.buttons,
+      "with its quick actions")
 
+n = len(dw.layers)
+run_fill(lambda: win.new_fill_layer("pattern"), lambda dd: dd.pattern.setCurrentIndex(3), accept=False)
+check(len(dw.layers) == n and dw.history_labels()[0][-1] == "New Color Fill Layer" and not dw.redo_stack,
+      "Cancel leaves no layer and no history")
 
-# cancelling the dialog changes nothing
-def cancel(w):
-    w.reject()
+run_fill(lambda: win.new_fill_layer("gradient"), lambda dd: dd.style.setCurrentIndex(dd.style.findData("radial")))
+check(dw.layer.fill["kind"] == "gradient" and dw.layer.fill["params"]["style"] == "radial", "Gradient… too")
+run_fill(lambda: win.new_fill_layer("pattern"), lambda dd: dd.pattern.setCurrentIndex(dd.pattern.findData("Waves")))
+check(dw.layer.fill["kind"] == "pattern" and dw.layer.fill["params"]["pattern"] == "Waves", "and Pattern…")
 
+before = ops.to_array(dw.composite())
+run_fill(lambda: win.edit_fill(), lambda dd: dd.pattern.setCurrentIndex(dd.pattern.findData("Grid")), accept=False)
+check(dw.layer.fill["params"]["pattern"] == "Waves" and (ops.to_array(dw.composite()) == before).all(),
+      "cancelling an edit puts everything back")
+k = len(dw.history_labels()[0])
+run_fill(lambda: win.act_edit_fill.trigger(), lambda dd: dd.pattern.setCurrentIndex(dd.pattern.findData("Grid")))
+check(dw.layer.fill["params"]["pattern"] == "Grid" and dw.history_labels()[0][-1] == "Edit Pattern Fill" and
+      len(dw.history_labels()[0]) == k + 1, "Edit Fill… changes it, in one undo step")
+run_fill(lambda: win.layers.list.fill_double_clicked.emit(dw.active),
+         lambda dd: dd.scale.setValue(300))
+check(dw.layer.fill["params"]["scale"] == 300, "double-clicking its thumbnail edits it")
 
-n0 = len(doc.undo_stack)
-on_dialog(cancel)
-win.act_caf.trigger()
+win.layers.refresh()
 app.processEvents()
-check(len(doc.undo_stack) == n0 and (ops.to_array(doc.layers[0].image) == bad).all(), "Cancel changes nothing")
-
-
-# on a new layer, sampling all layers
-def new_layer_all(w):
-    w.source.setCurrentIndex(1)
-    w.new_layer.setChecked(True)
-    w.accept()
-
-
-on_dialog(new_layer_all)
-win.act_caf.trigger()
+win.act_rasterize_fill.trigger()
+check(dw.layer.fill is None and dw.history_labels()[0][-1] == "Rasterize Fill Layer", "Rasterize Fill Layer")
 app.processEvents()
-check(len(doc.layers) == 2 and doc.layers[1].name == "Content-Aware Fill", "a new layer above")
-check((ops.to_array(doc.layers[0].image) == bad).all(), "the original layer is untouched")
-nl = ops.to_array(doc.layers[1].image)
-check(nl[0, 0, 3] == 0 and nl[120, 160, 3] == 255, "the new layer holds just the fill")
-check(err(ops.to_array(doc.composite()), truth, hole) < 15, "and the picture looks filled")
-check(win._caf_opts["new_layer"] and win._caf_opts["all_layers"], "the options are remembered")
+check(not win.act_edit_fill.isEnabled(), "after which it's a pixel layer")
 
-
-# an empty layer above: the dialog switches to all layers and a new layer by itself
-d2 = make_doc()
-win.add_document(d2)
-d2.add_layer("Empty", new_image(320, 240))
-select_disc(d2)
-app.processEvents()
-
-
-def empty_check(w):
-    v = w.values()
-    seen["empty"] = v["all_layers"] and v["new_layer"]
-    w.accept()
-
-
-win._caf_opts = None
-on_dialog(empty_check)
-win.act_caf.trigger()
-app.processEvents()
-check(seen.get("empty"), "an empty layer samples all layers onto a new layer")
-check(len(d2.layers) == 3 and err(ops.to_array(d2.composite()), truth, hole) < 15, "and it fills")
-
-# locked transparency keeps the layer's alpha
-d3 = Document(320, 240, None)
-half_alpha = bad.copy()
-half_alpha[..., 3] = 200
-d3.layers[0].image = ops.to_qimage(half_alpha)
-win.add_document(d3)
-d3.layers[0].locked = True
-select_disc(d3)
-app.processEvents()
-on_dialog(accept_defaults)
-win.act_caf.trigger()
-app.processEvents()
-r3 = ops.to_array(d3.layers[0].image)
-check(d3.target_locked, "the layer's transparency is locked")
-check((r3[..., 3] == 200).all(), "locked transparency keeps the alpha")
-check(err(r3, truth, hole) < 20, "a half-transparent layer fills")
-
-# adjustment layer and mask editing get a hint, not a fill
-d4 = make_doc()
-win.add_document(d4)
-d4.add_adjustment_layer("invert")
-select_disc(d4)
-n = len(d4.undo_stack)
-win.act_caf.trigger()
-app.processEvents()
-check(len(d4.undo_stack) == n, "an adjustment layer isn't filled")
-
-print(f"OK {passed} checks" if not failed else f"{passed}/{passed + failed} passed")
-sys.exit(1 if failed else 0)
+print(f"OK {passed} checks" if not failed else f"{passed}/{passed + failed} passed", flush=True)
+os._exit(1 if failed else 0)

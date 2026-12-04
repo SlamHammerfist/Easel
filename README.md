@@ -102,6 +102,13 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
   settings any time (*Edit Adjustment…* or double-click its icon); paint its mask to choose where it shows (with a
   selection, it starts out showing only there); opacity, blend mode and hiding work as for any layer. Merge Down
   applies it to the layer below; .ora files keep it
+- **Fill layers** (*Layer → New Fill Layer*, or the ◐ button in the Layers panel): a **Solid Color**, a
+  **Gradient** (any preset or your own; linear, radial, angle, reflected or diamond, with angle, scale, offset,
+  Reverse and Dither) or a **Pattern** (checkerboard, stripes, dots, grid, bricks, waves… in two colours, or one
+  on transparent, at any scale) that fills the canvas and stays editable: *Edit Fill…* or double-click its
+  thumbnail. Paint its mask to choose where it shows (with a selection, it starts out showing only there); it
+  takes opacity, blend modes and layer styles, refills the canvas after Image Size, Canvas Size, Crop or Rotate,
+  and .ora files keep it. *Rasterize Fill Layer* makes it ordinary pixels
 - **Layer effects** (*Layer → Layer Style…*): Drop Shadow (colour, opacity, angle, distance, spread, size), Outer
   Glow, Stroke (outside, inside or centred) and Colour Overlay, previewed live. They follow the layer as you
   paint, move or transform it and can be changed or cleared any time; the layer shows **fx** (double-click it to
@@ -257,6 +264,7 @@ existing installs take the full installer instead.
 .\.venv\Scripts\python tests\selectmask_test.py    # Select and Mask
 .\.venv\Scripts\python tests\objectselect_test.py  # Object Selection
 .\.venv\Scripts\python tests\gradient_test.py      # gradients, the Gradient Editor, Gradient Map
+.\.venv\Scripts\python tests\fill_test.py          # fill layers (colour, gradient, pattern)
 .\.venv\Scripts\python tests\controls_test.py      # the Move tool's transform controls
 .\.venv\Scripts\python tests\text_test.py          # editable text layers
 .\.venv\Scripts\python tests\curves_test.py        # curves

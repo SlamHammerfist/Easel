@@ -287,11 +287,13 @@ class LayerDelegate(QStyledItemDelegate):
             details.append("text")
         if layer.adjust is not None:
             details.append("adjustment")
+        if layer.fill is not None:
+            details.append("fill")
         if layer.blend != "normal":
             details.append(dict((k, l) for k, l, _, _ in BLEND_MODES)[layer.blend])
         if layer.opacity < 0.999:
             details.append(f"{round(layer.opacity * 100)}%")
-        if layer.editing_mask and layer.adjust is None:
+        if layer.editing_mask and layer.adjust is None and layer.fill is None:
             details.append("editing mask")
         if layer.mask is not None and not layer.mask_enabled:
             details.append("mask off")
@@ -359,6 +361,7 @@ class LayerList(QListWidget):
     thumb_clicked = Signal(int, bool, bool)   # layer index, mask thumbnail?, Shift held
     text_thumb_double_clicked = Signal(int)
     adjust_double_clicked = Signal(int)
+    fill_double_clicked = Signal(int)
     fx_double_clicked = Signal(int)
     empty_clicked = Signal()            # a click below the layers: deselect them
 
@@ -421,6 +424,11 @@ class LayerList(QListWidget):
                 img_r, _ = thumb_rects(self.visualItemRect(item), True, self._depth(li))
                 if img_r.adjusted(-3, -3, 3, 3).contains(e.position()):
                     self.adjust_double_clicked.emit(li)
+                    return
+            if li < len(doc.layers) and doc.layers[li].fill is not None:
+                img_r, _ = thumb_rects(self.visualItemRect(item), True, self._depth(li))
+                if img_r.adjusted(-3, -3, 3, 3).contains(e.position()):
+                    self.fill_double_clicked.emit(li)
                     return
             if li < len(doc.layers) and doc.layers[li].text is not None:
                 img_r, _ = thumb_rects(self.visualItemRect(item), doc.layers[li].mask is not None, self._depth(li))
@@ -507,6 +515,8 @@ class LayersPanel(QWidget):
         self.list.text_thumb_double_clicked.connect(self._edit_text)
         self.list.adjust_double_clicked.connect(
             lambda i: hasattr(self.window(), "edit_adjustment") and (self._settle(), self.window().edit_adjustment(i)))
+        self.list.fill_double_clicked.connect(
+            lambda i: hasattr(self.window(), "edit_fill") and (self._settle(), self.window().edit_fill(i)))
         self.list.fx_double_clicked.connect(
             lambda i: hasattr(self.window(), "layer_style") and self.window().layer_style(index=i))
         self.list.reordered.connect(lambda a, b, where: self.doc and (self._settle(), self.doc.place(a, b, where)))
@@ -524,7 +534,7 @@ class LayersPanel(QWidget):
                               ("up", "Move layer up (Ctrl+])", lambda: self.doc.raise_layer()),
                               ("down", "Move layer down (Ctrl+[)", lambda: self.doc.lower_layer()),
                               ("mask", "Add a layer mask (shows the selection, if any)", self._mask_button),
-                              ("adjust", "New adjustment layer", self._adjust_button),
+                              ("adjust", "New fill or adjustment layer", self._adjust_button),
                               ("group", "New group (Ctrl+G groups the current layer)", lambda: self.doc.new_group()),
                               ("lock", "Lock transparent pixels", self._toggle_lock),
                               ("add", "New layer (Ctrl+Shift+N)", lambda: self.doc.add_layer()),
@@ -598,7 +608,8 @@ class LayersPanel(QWidget):
             win.toggle_edit_mask()
 
     def _adjust_button(self):
-        menu = getattr(self.window(), "adjust_menu", None)
+        win = self.window()
+        menu = getattr(win, "fill_adjust_menu", None) or getattr(win, "adjust_menu", None)
         b = self.buttons["adjust"]
         if menu is not None:
             menu.exec(b.mapToGlobal(b.rect().topLeft()) - QPoint(0, menu.sizeHint().height()))
@@ -719,7 +730,8 @@ class LayersPanel(QWidget):
         for name in ("act_new_layer", "act_dup_layer", "act_rename_layer", "act_delete_layer", None,
                      "act_new_group", "act_group", "act_ungroup", "act_clip", None,
                      "act_merge_down", "act_merge_visible", "act_flatten", None, "act_layer_from_sel",
-                     "act_lock_layer", None, "act_edit_text", "act_rasterize_text", "act_layer_style",
+                     "act_lock_layer", None, "act_edit_text", "act_rasterize_text", "act_edit_fill",
+                     "act_rasterize_fill", "act_layer_style",
                      "act_clear_style", None, "act_mask_reveal", "act_mask_hide", "act_mask_edit",
                      "act_mask_disable", "act_mask_apply", "act_mask_delete", "act_mask_select"):
             if name is None:

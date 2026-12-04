@@ -28,6 +28,7 @@ from . import fx as fxlib
 from .adjustments import ADJUSTMENTS, INSTANT
 from . import gradients as gradlib
 from . import adjustments as adjlib
+from . import fills as filllib
 from . import recovery as reclib
 from . import shapes as shapelib
 from . import warp as warplib
@@ -405,6 +406,15 @@ class MainWindow(QMainWindow):
             a.triggered.connect(lambda c=False, k=kind: self.new_adjustment_layer(k))
             self.adjust_layer_actions[kind] = a
         self.act_edit_adjust = A("Edit &Adjustment…", lambda: self.edit_adjustment())
+        # fill layers
+        self.fill_layer_actions = {}
+        for kind, title in (("solid", "&Solid Color…"), ("gradient", "&Gradient…"), ("pattern", "&Pattern…")):
+            a = QAction(title, self)
+            a.triggered.connect(lambda c=False, k=kind: self.new_fill_layer(k))
+            self.fill_layer_actions[kind] = a
+        self.act_edit_fill = A("Edit &Fill…", lambda: self.edit_fill())
+        self.act_rasterize_fill = A("Rasterize Fill La&yer", lambda: self.doc and (
+            self.layers._settle(), self.doc.rasterize_fill()))
         self.act_clear_style = A("&Clear Layer Style", lambda: self.doc and (
             self.layers._settle(), self.doc.set_effects(None, label="Clear Layer Style")))
         # layer masks
@@ -566,9 +576,16 @@ class MainWindow(QMainWindow):
         tr.addActions([self.act_layer_rot_cw, self.act_layer_rot_ccw, self.act_layer_flip_h, self.act_layer_flip_v])
         l.addAction(self.act_lock_layer)
         l.addSeparator()
+        self.fill_menu = l.addMenu("New &Fill Layer")
+        self.fill_menu.addActions(list(self.fill_layer_actions.values()))
         self.adjust_menu = l.addMenu(icon("adjust"), "New &Adjustment Layer")
         self.adjust_menu.addActions(list(self.adjust_layer_actions.values()))
-        l.addAction(self.act_edit_adjust)
+        l.addActions([self.act_edit_fill, self.act_rasterize_fill, self.act_edit_adjust])
+        # the Layers panel's button offers both, as in Photoshop
+        self.fill_adjust_menu = QMenu(self)
+        self.fill_adjust_menu.addActions(list(self.fill_layer_actions.values()))
+        self.fill_adjust_menu.addSeparator()
+        self.fill_adjust_menu.addActions(list(self.adjust_layer_actions.values()))
         l.addSeparator()
         l.addActions([self.act_edit_text, self.act_rasterize_text])
         l.addActions([self.act_layer_style, self.act_clear_style])
@@ -730,6 +747,7 @@ class MainWindow(QMainWindow):
             "liquify": self.act_liquify, "dup_layer": self.act_dup_layer, "clip": self.act_clip,
             "edit_text": self.act_edit_text, "rasterize_text": self.act_rasterize_text,
             "edit_adjust": self.act_edit_adjust, "ungroup": self.act_ungroup,
+            "edit_fill": self.act_edit_fill, "rasterize_fill": self.act_rasterize_fill,
             "mask_edit": self.act_mask_edit, "mask_disable": self.act_mask_disable,
             "mask_select": self.act_mask_select, "mask_apply": self.act_mask_apply,
             "mask_delete": self.act_mask_delete, "mask_reveal": self.act_mask_reveal,
@@ -1533,10 +1551,13 @@ class MainWindow(QMainWindow):
                 a.setEnabled(d.layer.text is not None)
             self.act_clear_style.setEnabled(d.layer.has_effects)
             adj = d.layer.adjust is not None
+            is_fill = d.layer.fill is not None
             self.act_layer_style.setEnabled(not adj and not d.layer.is_group)
             self.act_edit_adjust.setEnabled(adj and adjlib.has_settings(d.layer.adjust["kind"]))
+            self.act_edit_fill.setEnabled(is_fill)
+            self.act_rasterize_fill.setEnabled(is_fill)
             for a in (self.act_mask_edit, self.act_mask_apply, self.act_mask_delete):
-                a.setEnabled(has_mask and not adj)
+                a.setEnabled(has_mask and not adj and not is_fill)
             self.act_mask_disable.setChecked(has_mask and not d.layer.mask_enabled)
             self._update_path_actions()
             self.act_deselect_layers.setEnabled(d.layer_selected)
@@ -1547,6 +1568,7 @@ class MainWindow(QMainWindow):
                           self.act_numeric_transform, self.act_warp, self.act_layer_flip_h, self.act_layer_flip_v,
                           self.act_layer_rot_cw, self.act_layer_rot_ccw, self.act_lock_layer, self.act_edit_text,
                           self.act_rasterize_text, self.act_layer_style, self.act_edit_adjust, self.act_clear_style,
+                          self.act_edit_fill, self.act_rasterize_fill,
                           self.act_mask_reveal, self.act_mask_hide, self.act_mask_edit, self.act_mask_disable,
                           self.act_mask_apply, self.act_mask_delete, self.act_mask_select, self.act_layer_from_sel,
                           self.act_liquify, self.act_clear, self.act_fill_fg, self.act_fill_bg, self.act_caf,
@@ -2593,6 +2615,51 @@ class MainWindow(QMainWindow):
             d.undo()
             d.redo_stack.pop()
             d.history_changed.emit()
+
+    @_need_doc
+    def new_fill_layer(self, kind):
+        """Layer > New Fill Layer: a solid colour, gradient or pattern layer above the active layer (shown only in
+        the selection, if there is one), set up in its window; Cancel takes it away again."""
+        d = self.doc
+        if d is None:
+            return
+        self.layers._settle()
+        d.add_fill_layer(filllib.new(kind, fg=self.opts.primary, bg=self.opts.secondary))
+        if not self.edit_fill(new=True):
+            d.undo()
+            d.redo_stack.pop()
+            d.history_changed.emit()
+
+    def edit_fill(self, index=None, new=False):
+        """Change a fill layer's settings in its window, previewed on the canvas. Returns True on OK."""
+        from .filldialog import FillDialog
+        d = self.doc
+        if d is None:
+            return False
+        index = d.active if index is None else index
+        l = d.layers[index]
+        if l.fill is None:
+            return False
+        d.set_active(index)
+        orig, orig_img = filllib.copy_fill(l.fill), l.image
+        dd = FillDialog(self, orig, self.gradient_store, self.opts.primary, self.opts.secondary)
+
+        def show(fill):
+            fill = fill or orig
+            l.fill = filllib.copy_fill(fill)
+            l.image = orig_img if fill == orig else filllib.render(fill, d.width, d.height)
+            d.changed.emit(QRect())
+        dd.preview.connect(show)
+        ok = dd.exec() == dlg.QDialog.Accepted
+        l.fill, l.image = orig, orig_img
+        if ok and new:
+            l.fill = dd.values()
+            l.image = filllib.render(l.fill, d.width, d.height)
+            d.layers_changed.emit()
+        elif ok:
+            d.set_fill(dd.values(), index)
+        d.changed.emit(QRect())
+        return ok
 
     def edit_adjustment(self, index=None, new=False):
         """Change an adjustment layer's settings in its dialog, previewed on the canvas. Returns True on OK."""

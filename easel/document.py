@@ -6,6 +6,7 @@ from PySide6.QtCore import QObject, QPoint, QPointF, QRect, QRectF, Qt, Signal
 from PySide6.QtGui import QBitmap, QColor, QImage, QPainter, QPainterPath, QRegion, QTransform
 
 from . import adjustments as adjlib
+from . import fills as filllib
 from . import fx as fxlib
 from . import paths as pathlib
 from . import text as textlib
@@ -51,7 +52,7 @@ def new_mask(w, h, reveal=True):
 class Layer:
     def __init__(self, name, image, visible=True, opacity=1.0, blend="normal", locked=False,
                  mask=None, mask_enabled=True, edit_mask=False, text=None, effects=None, adjust=None,
-                 is_group=False, parent=None, uid=None, collapsed=False, clip=False):
+                 is_group=False, parent=None, uid=None, collapsed=False, clip=False, fill=None):
         self.uid = uid if uid is not None else next(_uids)   # stays the same through undo, so groups can point at it
         self.parent = parent              # uid of the group this layer is in, or None at the top level
         self.is_group = is_group          # a group: its layers are the ones directly below it whose parent it is
@@ -69,6 +70,8 @@ class Layer:
         self.text = text                  # editable text settings (see text.py) or None for a pixel layer
         self.effects = effects            # layer style (see fx.py) or None
         self.adjust = adjust              # an adjustment layer's {"kind", "params"} (see adjustments.py) or None
+        self.fill = fill                  # a fill layer's {"kind", "params"} (see fills.py) or None; its pixels
+                                          # are drawn from it
         self._fx_cache = None             # (key, styled image of the whole canvas)
         self._adj_cache = None            # an adjustment layer's (key, image so far, with it applied)
 
@@ -78,19 +81,23 @@ class Layer:
                      QImage(self.mask) if self.mask is not None else None, self.mask_enabled, self.edit_mask,
                      textlib.copy_info(self.text), fxlib.copy_effects(self.effects),
                      adjlib.copy_adjust(self.adjust), self.is_group, self.parent, self.uid, self.collapsed,
-                     self.clip)
+                     self.clip, filllib.copy_fill(self.fill))
         l._fx_cache = self._fx_cache      # still valid while the pixels, mask and style match its key
         l._adj_cache = self._adj_cache
         return l
 
     @property
     def editing_mask(self):
-        # an adjustment layer has no pixels of its own: painting on it always changes its mask
-        return (self.edit_mask or self.adjust is not None) and self.mask is not None
+        # an adjustment or fill layer's pixels come from its settings: painting on it always changes its mask
+        return (self.edit_mask or self.adjust is not None or self.fill is not None) and self.mask is not None
 
     @property
     def is_adjustment(self):
         return self.adjust is not None
+
+    @property
+    def is_fill(self):
+        return self.fill is not None
 
     def state_key(self):
         """Everything about the layer that changes how the image looks."""
@@ -99,7 +106,8 @@ class Layer:
                 m.cacheKey() if m is not None else None,
                 self.mask_enabled, self.visible, self.opacity, self.blend,
                 fxlib.to_json(self.effects) if self.effects else None,
-                adjlib.to_json(self.adjust) if self.adjust else None)
+                adjlib.to_json(self.adjust) if self.adjust else None,
+                filllib.to_json(self.fill) if self.fill else None)
 
     def active_mask(self):
         return self.mask if self.mask is not None and self.mask_enabled else None
@@ -622,6 +630,51 @@ class Document(QObject):
         self.changed.emit(QRect())
         return layer
 
+    def add_fill_layer(self, fill, label=None):
+        """A new fill layer above the active layer; with a selection, it shows only there."""
+        from .imageops import gray_image
+        fill = filllib.copy_fill(fill)
+        title = filllib.title(fill)
+        layer = self.add_layer(self._unique_name(title), filllib.render(fill, self.width, self.height),
+                               label=label or f"New {title} Layer")
+        sel = self.selection_mask()
+        layer.mask = gray_image(sel) if sel is not None else new_mask(self.width, self.height)
+        layer.edit_mask = True
+        layer.fill = fill
+        if sel is not None:
+            self.selection = None
+            self._mask_cache = None
+            self.selection_changed.emit()
+        self.layers_changed.emit()
+        self.changed.emit(QRect())
+        return layer
+
+    def set_fill(self, fill, index=None, label=None, record=True):
+        """Change a fill layer's fill (its kind may change too); its pixels are redrawn. Without `record`, no
+        undo step (a live preview)."""
+        index = self.active if index is None else index
+        l = self.layers[index]
+        if l.fill is None or l.fill == fill:
+            return
+        if record:
+            self.checkpoint(label or f"Edit {filllib.title(fill)}")
+        l.fill = filllib.copy_fill(fill)
+        l.image = filllib.render(l.fill, self.width, self.height)
+        self.layers_changed.emit()
+        self.changed.emit(QRect())
+
+    def rasterize_fill(self, index=None):
+        """Turn a fill layer into a pixel layer (with the same mask)."""
+        index = self.active if index is None else index
+        l = self.layers[index]
+        if l.fill is None:
+            return False
+        self.checkpoint("Rasterize Fill Layer")
+        l.fill = None
+        l.edit_mask = False
+        self.layers_changed.emit()
+        return True
+
     def set_adjustment(self, params, index=None, label=None):
         """Change an adjustment layer's settings."""
         index = self.active if index is None else index
@@ -799,6 +852,9 @@ class Document(QObject):
         self.checkpoint("Merge Down")
         top, below = self.layers[self.active], self.layers[self.active - 1]
         img = QImage(below.image)
+        if below.fill is not None:
+            below.fill = None                    # what's merged into it is pixels, so the fill can't be redrawn
+            below.edit_mask = False
         if top.adjust is not None:
             # the adjustment is applied to the layer below (only), as it showed through its mask
             if top.visible:
@@ -953,7 +1009,7 @@ class Document(QObject):
 
     def delete_mask(self, apply=False):
         l = self.layer
-        if l.mask is None or l.adjust is not None:
+        if l.mask is None or l.adjust is not None or l.fill is not None:
             return False
         self.checkpoint("Apply Layer Mask" if apply else "Delete Layer Mask")
         if apply and l.mask_enabled:
@@ -976,7 +1032,7 @@ class Document(QObject):
         """Choose whether the layer's mask or its pixels are edited (not an undo step, as in Photoshop)."""
         index = self.active if index is None else index
         l = self.layers[index]
-        on = bool(on and l.mask is not None) or l.adjust is not None
+        on = bool(on and l.mask is not None) or l.adjust is not None or l.fill is not None
         if index != self.active or l.edit_mask != on:
             self.active = index
             l.edit_mask = on
@@ -1109,7 +1165,9 @@ class Document(QObject):
                 continue
             if l.mask is not None:
                 l.mask = (mask_fn or fn)(l.mask)
-            if l.text is not None and matrix is not None:
+            if l.fill is not None:
+                l.image = filllib.render(l.fill, w, h)      # a fill always covers the whole canvas
+            elif l.text is not None and matrix is not None:
                 l.text["matrix"] = l.text["matrix"] * matrix
                 l.image = textlib.render_layer(l.text, w, h)
             else:
@@ -1150,8 +1208,8 @@ class Document(QObject):
             return out
         self._transform_all("Canvas Size", w, h, fn, lambda p: p.translated(dx, dy), lambda im: fn(im, True),
                             matrix=QTransform.fromTranslate(dx, dy))
-        if fill is not None:
-            bg = self.layers[0]
+        if fill is not None and self.layers[0].fill is None and self.layers[0].adjust is None:
+            bg = self.layers[0]           # (a fill layer at the bottom already covers the new area)
             bg.text = None
             out = new_image(w, h, fill)
             p = QPainter(out)
@@ -1371,7 +1429,7 @@ class Document(QObject):
         just that box, so the result fills `dst` exactly instead of spilling a soft pixel over its edges."""
         t = QTransform().translate(dst.x(), dst.y()).scale(dst.width() / src.width(), dst.height() / src.height())             .translate(-src.x(), -src.y())
         l = self.layer
-        if l.is_group or l.text is not None or l.editing_mask or l.adjust is not None:
+        if l.is_group or l.text is not None or l.editing_mask or l.adjust is not None or l.fill is not None:
             self.transform_layer(t, label, True, whole=True)
             return
         self.checkpoint(label)
@@ -1395,8 +1453,8 @@ class Document(QObject):
                 continue
             if l.mask is not None:
                 l.mask = transform_mask(l.mask, transform, smooth)
-            if l.adjust is not None:
-                continue
+            if l.adjust is not None or l.fill is not None:
+                continue                         # only its mask moves
             if l.text is not None:
                 self._retext(l, transform)
                 continue
