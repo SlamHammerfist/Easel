@@ -44,11 +44,15 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
   image deletes its copy. Turn it off under *File → Save Recovery Copies Automatically*
 - New image presets (HD, 4K, A4/Letter @ 300 dpi, social sizes…), new from clipboard, open as layers
 - History panel: click any step to go back to it
-- **Customisable sidebar**: the right-hand panels sit in rows of tabs (Color; Properties; Layers, Paths and
-  History to start with). Drag a tab along its row to reorder it, onto another row's tabs to move it there, or
+- **Customisable sidebar**: the right-hand panels sit in rows of tabs (Color and Swatches; Properties;
+  Layers, Paths and History to start with). Drag a tab along its row to reorder it, onto another row's tabs to move it there, or
   onto a panel to give it a new row above or below. Drag a row's ⠿ grip to move the whole row, and the lines
   between rows to resize them. Right-click a tab (or click the grip) for the same moves and *Reset Sidebar
   Layout*. The arrangement is remembered
+- **Swatches panel**: sets of saved colours (Basic, Greys, Pastels, Earth Tones, Skin Tones, and your own).
+  Click a swatch for the foreground colour, Alt+click for the background; **+** adds the foreground colour.
+  Drag swatches to reorder them, double-click to name one, right-click to delete it. New, rename and delete
+  sets from the ⚙ menu, or *Reset Swatches*. Everything is remembered
 - **Properties panel**: one **Transform** section for the selected layer: width, height and position (type
   new values to resize, keeping proportions or not, or move it), an angle to rotate it, Flip H / Flip V / 90°,
   and **Align** to the canvas (or the selection). A few **quick actions** suit the layer (Free Transform, Select
@@ -249,6 +253,7 @@ existing installs take the full installer instead.
 .\.venv\Scripts\python tests\liquify_test.py       # Filter > Liquify
 .\.venv\Scripts\python tests\properties_test.py    # the Properties panel
 .\.venv\Scripts\python tests\sidebar_test.py       # the customisable sidebar
+.\.venv\Scripts\python tests\swatches_test.py      # the Swatches panel
 .\.venv\Scripts\python tests\wheel_test.py         # the wheel: scrolls panels, never changes inputs; Alt sizes brushes
 .\.venv\Scripts\python tests\cursor_test.py        # the brush-sized pointer
 .\.venv\Scripts\python tests\updater_test.py       # update checks and downloads, against a local fake GitHub

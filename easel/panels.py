@@ -12,11 +12,6 @@ from .icons import icon
 from . import paths as pathlib
 from . import brushes
 
-SWATCHES = ["#000000", "#ffffff", "#7f7f7f", "#c3c3c3", "#ef4444", "#f97316", "#f59e0b", "#eab308",
-            "#84cc16", "#22c55e", "#10b981", "#14b8a6", "#06b6d4", "#3b82f6", "#6366f1", "#8b5cf6",
-            "#a855f7", "#d946ef", "#ec4899", "#f43f5e", "#7c2d12", "#365314", "#1e3a8a", "#4c1d95"]
-
-
 def _checker_brush(s=5):
     pm = QPixmap(2 * s, 2 * s)
     pm.fill(QColor("#ffffff"))
@@ -85,39 +80,6 @@ class ColorWells(QWidget):
             self.opts.set_color(c, secondary)
 
 
-class SwatchGrid(QWidget):
-    def __init__(self, opts):
-        super().__init__()
-        self.opts = opts
-        self.cell = 18
-        self.cols = 12
-        rows = -(-len(SWATCHES) // self.cols)
-        self.setFixedHeight(rows * (self.cell + 3))
-        self.setMinimumWidth(self.cols * (self.cell + 3))
-        self.setToolTip("Click: foreground colour.  Right-click / Alt+click: background colour.")
-
-    def _rect(self, i):
-        r, c = divmod(i, self.cols)
-        w = (self.width() - 3 * (self.cols - 1)) / self.cols
-        return QRectF(c * (w + 3), r * (self.cell + 3), w, self.cell)
-
-    def paintEvent(self, e):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        for i, c in enumerate(SWATCHES):
-            p.setPen(QPen(QColor(theme.current["float_border"]), 1))
-            p.setBrush(QColor(c))
-            p.drawRoundedRect(self._rect(i).adjusted(0.5, 0.5, -0.5, -0.5), 4, 4)
-        p.end()
-
-    def mousePressEvent(self, e):
-        for i, c in enumerate(SWATCHES):
-            if self._rect(i).contains(e.position()):
-                sec = e.button() == Qt.RightButton or bool(e.modifiers() & Qt.AltModifier)
-                self.opts.set_color(QColor(c), sec)
-                return
-
-
 class ColorPanel(QWidget):
     def __init__(self, opts):
         super().__init__()
@@ -143,8 +105,6 @@ class ColorPanel(QWidget):
         right.addStretch(1)
         top.addLayout(right, 1)
         lay.addLayout(top)
-        self.swatches = SwatchGrid(opts)
-        lay.addWidget(self.swatches)
         opts.colors_changed.connect(self._sync)
         self._sync()
 

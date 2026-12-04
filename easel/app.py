@@ -29,6 +29,7 @@ from .adjustments import ADJUSTMENTS, INSTANT
 from . import adjustments as adjlib
 from . import recovery as reclib
 from . import shapes as shapelib
+from .swatches import SwatchesPanel, SwatchStore
 from .chrome import FloatPanel, ToolGroupButton, WheelGuard, icon_file
 from .document import Document, mask_to_path, new_image, rect_path
 from .icons import app_icon, icon
@@ -708,6 +709,8 @@ class MainWindow(QMainWindow):
         rl.setContentsMargins(0, 0, 0, 0)
         rl.setSpacing(0)
         self.color_panel = ColorPanel(self.opts)
+        self.swatch_store = SwatchStore(self.settings)
+        self.swatches = SwatchesPanel(self.opts, self.swatch_store)
         self.layers = LayersPanel()
         self.history = HistoryPanel()
         self.paths_panel = PathsPanel()
@@ -722,7 +725,8 @@ class MainWindow(QMainWindow):
             "image_size": self.act_image_size, "canvas_size": self.act_canvas_size, "trim": self.act_trim,
             "crop_sel": self.act_crop_sel, "rot_ccw": self.act_rot_ccw, "rot_cw": self.act_rot_cw})
         # rows of tabs you can rearrange by dragging (see sidebar.py); the arrangement is remembered
-        self.sidebar = Sidebar([("color", "Color", self.color_panel), ("properties", "Properties", self.properties),
+        self.sidebar = Sidebar([("color", "Color", self.color_panel), ("swatches", "Swatches", self.swatches),
+                                ("properties", "Properties", self.properties),
                                 ("layers", "Layers", self.layers), ("paths", "Paths", self.paths_panel),
                                 ("history", "History", self.history)])
         self.sidebar.restore(self.settings.value("sidebar/layout", ""))

@@ -16,7 +16,8 @@ from PySide6.QtWidgets import QFrame, QMenu, QSplitter, QTabBar, QTabWidget, QTo
 
 PANEL_MIME = "application/x-easel-panel"
 ROW_MIME = "application/x-easel-row"
-DEFAULT_LAYOUT = [["color"], ["properties"], ["layers", "paths", "history"]]
+DEFAULT_LAYOUT = [["color", "swatches"], ["properties"], ["layers", "paths", "history"]]
+COMPACT = {"color", "swatches"}      # rows of only these stay short; the rest share the height
 
 
 class PanelTabBar(QTabBar):
@@ -215,7 +216,7 @@ class Sidebar(QWidget):
 
     def apply_layout(self, rows, current=None):
         """Arrange the panels in these rows (lists of ids). Unknown ids are dropped, repeats ignored, panels left
-        out go at the end of the last row, and empty rows are removed."""
+        out join a panel they share a row with by default (or else the last row), and empty rows are removed."""
         seen = []
         clean = []
         for r in rows if isinstance(rows, list) else []:
@@ -227,11 +228,20 @@ class Sidebar(QWidget):
             if row:
                 clean.append(row)
         missing = [pid for pid in self.panels if pid not in seen]
-        if missing:
-            if clean:
-                clean[-1] += missing
+        for pid in missing:
+            # a panel the saved layout doesn't know yet (one added in a newer Easel) joins a panel it shares a
+            # row with by default; otherwise the last row
+            home = next((r for r in DEFAULT_LAYOUT if pid in r), [])
+            k = home.index(pid) if pid in home else 0
+            near = [q for q in home[:k][::-1] + home[k + 1:] if any(q in r for r in clean)]
+            if near:
+                q = near[0]
+                row = next(r for r in clean if q in r)
+                row.insert(row.index(q) + (1 if q in home[:k] else 0), pid)
+            elif clean:
+                clean[-1].append(pid)
             else:
-                clean = [missing]
+                clean = [[pid]]
         self._quiet = True
         try:
             for r in self.rows:
@@ -270,12 +280,19 @@ class Sidebar(QWidget):
         sizes = []
         for r in self.rows:
             ids = r.ids()
-            c = self.panels["color"][1]
-            need = max(c.sizeHint().height(), c.minimumSizeHint().height())
-            sizes.append(r.tabBar().sizeHint().height() + need + 16 if ids == ["color"] else 400)
+            if self._compact(r):
+                need = max(max(c.sizeHint().height(), c.minimumSizeHint().height())
+                           for c in (self.panels[pid][1] for pid in ids))
+                sizes.append(r.tabBar().sizeHint().height() + need + 16)
+            else:
+                sizes.append(400)
         self.split.setSizes(sizes)
         for i, r in enumerate(self.rows):
-            self.split.setStretchFactor(i, 0 if r.ids() == ["color"] else 1)
+            self.split.setStretchFactor(i, 0 if self._compact(r) else 1)
+
+    @staticmethod
+    def _compact(row):
+        return set(row.ids()) <= COMPACT
 
     def reset(self):
         self.apply_layout(DEFAULT_LAYOUT)
@@ -338,7 +355,7 @@ class Sidebar(QWidget):
         self.split.insertWidget(to, row)
         self.split.setSizes(sizes)
         for i, r in enumerate(self.rows):
-            self.split.setStretchFactor(i, 0 if r.ids() == ["color"] else 1)
+            self.split.setStretchFactor(i, 0 if self._compact(r) else 1)
         self._changed()
 
     def _relayout(self, spec, focus=None):

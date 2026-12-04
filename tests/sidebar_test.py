@@ -51,7 +51,7 @@ def saved():
     return json.loads(QSettings(os.environ["EASEL_SETTINGS"], QSettings.IniFormat).value("sidebar/layout"))
 
 
-check(spec() == [["color"], ["properties"], ["layers", "paths", "history"]],
+check(spec() == [["color", "swatches"], ["properties"], ["layers", "paths", "history"]],
       "default: Color, Properties, then Layers / Paths / History")
 check([S.rows[2].tabText(i) for i in range(3)] == ["Layers", "Paths", "History"], "tab titles")
 check(S.rows[0].widget(0) is win.color_panel and S.rows[1].widget(0) is win.properties, "the real panels")
@@ -67,36 +67,36 @@ S.rows[2].tabBar().moveTab(2, 0)
 
 # ------------------------------------------------------------------ moving tabs between rows
 S.move_tab("history", 1)
-check(spec() == [["color"], ["properties", "history"], ["layers", "paths"]], "move a tab to another row")
+check(spec() == [["color", "swatches"], ["properties", "history"], ["layers", "paths"]], "move a tab to another row")
 check(S.rows[1].currentWidget() is win.history, "and it's in front there")
 S.move_tab("history", 1, 0)
 check(spec()[1] == ["history", "properties"], "to a position in that row")
 S.move_tab("history", 2, 1)
-check(spec() == [["color"], ["properties"], ["layers", "history", "paths"]], "and back, between two tabs")
+check(spec() == [["color", "swatches"], ["properties"], ["layers", "history", "paths"]], "and back, between two tabs")
 S.move_tab("history", 2, 3)
 check(spec()[2] == ["layers", "paths", "history"], "moving along its own row")
 S.move_tab("properties", 2)
-check(spec() == [["color"], ["layers", "paths", "history", "properties"]], "a row left empty goes away")
+check(spec() == [["color", "swatches"], ["layers", "paths", "history", "properties"]], "a row left empty goes away")
 S.new_row("properties", 1)
-check(spec() == [["color"], ["properties"], ["layers", "paths", "history"]], "a tab can get a row of its own")
+check(spec() == [["color", "swatches"], ["properties"], ["layers", "paths", "history"]], "a tab can get a row of its own")
 S.new_row("properties", 1)
-check(spec() == [["color"], ["properties"], ["layers", "paths", "history"]], "(already alone there: no change)")
+check(spec() == [["color", "swatches"], ["properties"], ["layers", "paths", "history"]], "(already alone there: no change)")
 S.new_row("paths", 3)
-check(spec() == [["color"], ["properties"], ["layers", "history"], ["paths"]], "a new row at the bottom")
+check(spec() == [["color", "swatches"], ["properties"], ["layers", "history"], ["paths"]], "a new row at the bottom")
 S.move_tab("paths", 2, 1)
-check(spec() == [["color"], ["properties"], ["layers", "paths", "history"]], "and back")
+check(spec() == [["color", "swatches"], ["properties"], ["layers", "paths", "history"]], "and back")
 
 # ------------------------------------------------------------------ moving rows
 S.move_row(2, 0)
-check(spec() == [["layers", "paths", "history"], ["color"], ["properties"]], "move a row to the top")
+check(spec() == [["layers", "paths", "history"], ["color", "swatches"], ["properties"]], "move a row to the top")
 check([S.split.widget(i) for i in range(3)] == S.rows, "the splitter shows them in that order")
 S.move_row(0, 3)
-check(spec() == [["color"], ["properties"], ["layers", "paths", "history"]], "and to the bottom")
+check(spec() == [["color", "swatches"], ["properties"], ["layers", "paths", "history"]], "and to the bottom")
 S.move_row(1, 1)
 S.move_row(1, 2)
-check(spec() == [["color"], ["properties"], ["layers", "paths", "history"]], "moving a row onto itself does nothing")
+check(spec() == [["color", "swatches"], ["properties"], ["layers", "paths", "history"]], "moving a row onto itself does nothing")
 S.move_row(0, 2)
-check(spec() == [["properties"], ["color"], ["layers", "paths", "history"]], "swap the first two")
+check(spec() == [["properties"], ["color", "swatches"], ["layers", "paths", "history"]], "swap the first two")
 st = saved()
 check([r["tabs"] for r in st["rows"]] == spec() and len(st["sizes"]) == 3, "rows and heights are saved")
 S.move_row(1, 0)
@@ -113,7 +113,7 @@ def drop(row, pos, mime, data):
 r = S.rows[1]
 bar = r.tabBar()
 drop(r, bar.mapTo(r, bar.tabRect(0).center() + QPoint(5, 0)), sb.PANEL_MIME, "history")
-check(spec() == [["color"], ["properties", "history"], ["layers", "paths"]],
+check(spec() == [["color", "swatches"], ["properties", "history"], ["layers", "paths"]],
       "dropping a tab on a row's tabs puts it there (after the tab it's dropped on the right half of)")
 r = S.rows[1]
 bar = r.tabBar()
@@ -121,18 +121,18 @@ drop(r, bar.mapTo(r, QPoint(bar.tabRect(0).left() + 2, bar.height() // 2)), sb.P
 check(spec()[1] == ["layers", "properties", "history"], "dropped on a tab's left half: before it")
 r = S.rows[1]
 drop(r, QPoint(10, r.height() - 5), sb.PANEL_MIME, "layers")
-check(spec() == [["color"], ["properties", "history"], ["layers"], ["paths"]],
+check(spec() == [["color", "swatches"], ["properties", "history"], ["layers"], ["paths"]],
       "dropped on the lower half of a panel: a new row below")
 r = S.rows[0]
 drop(r, QPoint(10, r.tabBar().height() + 8), sb.PANEL_MIME, "paths")
-check(spec() == [["paths"], ["color"], ["properties", "history"], ["layers"]], "upper half: a new row above")
+check(spec() == [["paths"], ["color", "swatches"], ["properties", "history"], ["layers"]], "upper half: a new row above")
 S.reset()
-check(spec() == [["color"], ["properties"], ["layers", "paths", "history"]], "Reset Sidebar Layout")
+check(spec() == [["color", "swatches"], ["properties"], ["layers", "paths", "history"]], "Reset Sidebar Layout")
 drop(S.rows[0], QPoint(10, S.rows[0].height() - 2), sb.ROW_MIME, "2")
-check(spec() == [["color"], ["layers", "paths", "history"], ["properties"]],
+check(spec() == [["color", "swatches"], ["layers", "paths", "history"], ["properties"]],
       "dropping a row on the lower half of another puts it below")
 drop(S.rows[0], QPoint(10, 2), sb.ROW_MIME, "2")
-check(spec() == [["properties"], ["color"], ["layers", "paths", "history"]], "upper half: above")
+check(spec() == [["properties"], ["color", "swatches"], ["layers", "paths", "history"]], "upper half: above")
 S.reset()
 
 # where the drop marker goes
@@ -189,15 +189,15 @@ check(names.get("Give “Layers” a Row of Its Own") is True, "tab menu: a row 
 check(names.get("Move Row Up") is True and names.get("Move Row Down") is False and "Reset Sidebar Layout" in names,
       "row commands too")
 [x for x in acts["menu"].actions() if x.text() == "Move “Layers” to the Row Above"][0].trigger()
-check(spec() == [["color"], ["properties", "layers"], ["paths", "history"]], "Move to the Row Above")
+check(spec() == [["color", "swatches"], ["properties", "layers"], ["paths", "history"]], "Move to the Row Above")
 S._row_menu(S.rows[0], QPoint(0, 0))
 names = dict(acts["items"])
 check(names.get("Move Row Up") is False and names.get("Move Row Down") is True, "the first row can only go down")
 [x for x in acts["menu"].actions() if x.text() == "Move Row Down"][0].trigger()
-check(spec() == [["properties", "layers"], ["color"], ["paths", "history"]], "Move Row Down")
+check(spec() == [["properties", "layers"], ["color", "swatches"], ["paths", "history"]], "Move Row Down")
 S._tab_menu(S.rows[0].tabBar(), S.rows[0].tabBar().tabRect(1).center())
 [x for x in acts["menu"].actions() if x.text() == "Give “Layers” a Row of Its Own"][0].trigger()
-check(spec() == [["properties"], ["layers"], ["color"], ["paths", "history"]], "Give it a Row of Its Own")
+check(spec() == [["properties"], ["layers"], ["color", "swatches"], ["paths", "history"]], "Give it a Row of Its Own")
 del S.exec_menu
 
 # the app still finds its panels wherever they are
@@ -218,13 +218,14 @@ check(win2.sidebar.rows[3].currentWidget() is win2.history, "and the same tabs i
 # bad or old saved data
 for bad in ("{oops", json.dumps({"rows": "x"}), json.dumps([1, 2]), ""):
     S.restore(bad)
-    check(spec() == [["color"], ["properties"], ["layers", "paths", "history"]], f"unreadable {bad[:10]!r}: default")
+    check(spec() == [["color", "swatches"], ["properties"], ["layers", "paths", "history"]], f"unreadable {bad[:10]!r}: default")
 S.restore(json.dumps({"rows": [{"tabs": ["layers", "nonsense", "layers"]}, {"tabs": []}, {"tabs": ["color"]}],
                       "sizes": "big"}))
-check(spec() == [["layers"], ["color", "properties", "paths", "history"]],
-      "unknown and repeated panels dropped, empty rows removed, missing panels added to the last row")
+check(spec() == [["layers", "paths", "history"], ["color", "swatches", "properties"]],
+      "unknown and repeated panels dropped, empty rows removed; missing panels join a panel they share a row with"
+      " by default (Swatches beside Color), or else the last row")
 S.restore(json.dumps({"rows": [{"tabs": ["history"]}]}))
-check(spec() == [["history", "color", "properties", "layers", "paths"]], "every panel always has a place")
+check(spec() == [["layers", "paths", "history", "color", "swatches", "properties"]], "every panel always has a place")
 S.reset()
 
 # theme changes restyle every row, including new ones
