@@ -20,6 +20,7 @@ from . import shapes as shapelib
 from . import paths as pathlib
 from . import brushes
 from . import warp as warplib
+from . import gradients as gradlib
 from .brushes import brush_tip
 from . import imageops as ops
 from . import text as textlib
@@ -196,7 +197,9 @@ class ToolOptions(QObject):
         self.shape_mode = "stroke"      # stroke | fill | both
         self.line_width = 4
         self.gradient = "linear"        # linear | radial | conical | reflected
-        self.gradient_transparent = False
+        self.gradient_transparent = False   # (before 0.33: now the Foreground to Transparent preset)
+        self.gradient_def = gradlib.builtin(gradlib.DEFAULT)    # the Gradient tool's gradient (see gradients.py)
+        self.gradient_reverse = False
         self.antialias = True
         self.show_controls = False      # Move tool: box with transform handles around the content
         self.keep_aspect = False        # Free Transform: width and height scale together (Shift flips it)
@@ -2469,12 +2472,8 @@ class CanvasView(QAbstractScrollArea):
         d = self.drag
         a, b = d["start"], d["end"]
         o = self.opts
-        c1 = QColor(o.primary)
-        c2 = QColor(o.secondary)
-        if o.gradient_transparent:
-            c2 = QColor(o.primary)
-            c2.setAlpha(0)
         kind = o.gradient
+        stops = gradlib.qt_stops(o.gradient_def, o.primary, o.secondary, o.gradient_reverse, kind == "reflected")
         if kind == "radial":
             g = QRadialGradient(a, max(1.0, QLineF(a, b).length()))
         elif kind == "conical":
@@ -2483,13 +2482,7 @@ class CanvasView(QAbstractScrollArea):
             g = QLinearGradient(a - (b - a), b)
         else:
             g = QLinearGradient(a, b)
-        if kind == "reflected":
-            g.setColorAt(0, c2)
-            g.setColorAt(0.5, c1)
-            g.setColorAt(1, c2)
-        else:
-            g.setColorAt(0, c1)
-            g.setColorAt(1, c2)
+        g.setStops(stops)
         out = d["base"].copy()
         p = QPainter(out)
         if self.doc.selection is not None:

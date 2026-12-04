@@ -98,7 +98,7 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
   apply to all of them. Deleting the base releases them; .ora files keep them
 - **Adjustment layers** (*Layer → New Adjustment Layer*, or the ◐ button in the Layers panel): Brightness /
   Contrast, Levels, Curves, Exposure, Vibrance, Hue / Saturation, Color Balance, Black & White, Sepia, Invert,
-  Posterize and Threshold as layers that change everything below them without touching its pixels. Change the
+  Posterize, Threshold and Gradient Map as layers that change everything below them without touching its pixels. Change the
   settings any time (*Edit Adjustment…* or double-click its icon); paint its mask to choose where it shows (with a
   selection, it starts out showing only there); opacity, blend mode and hiding work as for any layer. Merge Down
   applies it to the layer below; .ora files keep it
@@ -117,6 +117,10 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
   sample all layers), Crop (C)
 - Brush and Pencil (B), Clone Stamp (S), Eraser (E), Paint Bucket and Gradient (G: linear, radial,
   reflected, angle), Text (T), Eyedropper (I), Hand (H / Space), Zoom (Z)
+- **Gradients**: the Gradient tool's picker offers presets (Foreground to Background, Foreground to
+  Transparent, Spectrum, Sunset, Copper, Chrome…) and **Reverse**; click it for the **Gradient Editor**: add,
+  drag and delete colour stops (fixed colours, or following the foreground or background colour) and opacity
+  stops, and save your own presets
 - **Brush Settings** (options bar) for the Brush, Pencil, Eraser, Clone Stamp and Spot Healing Brush:
   spacing, angle and roundness (flat, calligraphy-style tips), scatter, and **pen pressure** from a graphics
   tablet on size (down to a smallest size) and on opacity (Brush, Pencil and Eraser), with a preview stroke
@@ -187,7 +191,8 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
 **Adjustments & filters** (with live preview, applied to the selection or the whole layer)
 - Brightness/Contrast, Levels, **Curves** (Ctrl+M: drag points on a graph over the histogram, for RGB or
   each colour channel, with presets), Exposure, Hue/Saturation (with Colorize), Color Balance, Vibrance,
-  Auto Levels, Desaturate, Sepia, Invert, Threshold, Posterize
+  Auto Levels, Desaturate, Sepia, Invert, Threshold, Posterize, **Gradient Map** (each pixel's brightness picks
+  a colour along a gradient: duotones, false colour, toning)
 - Gaussian / Box / Motion blur, Sharpen, Unsharp Mask, Add Noise, Median, Pixelate, Emboss,
   Find Edges, Vignette
 - **Liquify** (*Filter → Liquify…*, Ctrl+Shift+X): a window of its own where you paint with Forward Warp,
@@ -251,6 +256,7 @@ existing installs take the full installer instead.
 .\.venv\Scripts\python tests\symmetry_test.py      # symmetry painting
 .\.venv\Scripts\python tests\selectmask_test.py    # Select and Mask
 .\.venv\Scripts\python tests\objectselect_test.py  # Object Selection
+.\.venv\Scripts\python tests\gradient_test.py      # gradients, the Gradient Editor, Gradient Map
 .\.venv\Scripts\python tests\controls_test.py      # the Move tool's transform controls
 .\.venv\Scripts\python tests\text_test.py          # editable text layers
 .\.venv\Scripts\python tests\curves_test.py        # curves

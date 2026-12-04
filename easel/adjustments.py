@@ -9,6 +9,7 @@ import copy
 import json
 
 from . import imageops as ops
+from . import gradients as gradlib
 
 ADJUSTMENTS = {
     # key: (title, fn, params, checks)
@@ -42,6 +43,7 @@ ADJUSTMENTS = {
     "pixelate": ("Pixelate", ops.pixelate, [("size", "Cell size (px)", 2, 200, 10, 0)], []),
     "vignette": ("Vignette", ops.vignette,
                  [("amount", "Amount (%)", 0, 100, 50, 0), ("size", "Size", 0, 100, 60, 0)], []),
+    "gradient_map": ("Gradient Map", gradlib.gradient_map, None, None),   # its own dialog (GradientMapDialog)
 }
 INSTANT = {
     "invert": ("Invert", ops.invert), "desaturate": ("Desaturate", ops.desaturate), "sepia": ("Sepia", ops.sepia),
@@ -64,6 +66,7 @@ LAYER_KINDS = {
     "invert": "Invert",
     "posterize": "Posterize",
     "threshold": "Threshold",
+    "gradient_map": "Gradient Map",
 }
 
 
@@ -74,6 +77,8 @@ def has_settings(kind):
 def default_params(kind):
     if kind == "curves":
         return {"rgb": None, "red": None, "green": None, "blue": None}
+    if kind == "gradient_map":
+        return {"gradient": gradlib.builtin("Black to White"), "reverse": False}
     if kind in ADJUSTMENTS:
         _, _, params, checks = ADJUSTMENTS[kind]
         out = {key: default for key, _, _, _, default, _ in params}

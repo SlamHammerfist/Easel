@@ -26,6 +26,7 @@ from . import paths as pathlib
 from .retouch import STRENGTH_TOOLS
 from . import fx as fxlib
 from .adjustments import ADJUSTMENTS, INSTANT
+from . import gradients as gradlib
 from . import adjustments as adjlib
 from . import recovery as reclib
 from . import shapes as shapelib
@@ -190,6 +191,7 @@ class MainWindow(QMainWindow):
         self.opts = ToolOptions()
         self._load_tool_settings()
         self.brush_presets = brushes.PresetStore(self.settings)
+        self.gradient_store = gradlib.GradientStore(self.settings)
         self.theme_mode = self.settings.value("theme", "system")
         theme.apply(QApplication.instance(), self.theme_mode)
         self.setWindowIcon(app_icon())
@@ -537,7 +539,7 @@ class MainWindow(QMainWindow):
         i = m.addMenu("&Image")
         adj = i.addMenu("&Adjustments")
         for k in ("brightness", "levels", "curves", "exposure", None, "hue", "balance", "vibrance", None, "auto_levels",
-                  "desaturate", "sepia", "invert", None, "threshold", "posterize"):
+                  "desaturate", "sepia", "invert", None, "threshold", "posterize", "gradient_map"):
             adj.addSeparator() if k is None else adj.addAction(self.adjust_actions[k])
         i.addSeparator()
         i.addActions([self.act_image_size, self.act_canvas_size])
@@ -1246,7 +1248,12 @@ class MainWindow(QMainWindow):
             c.currentIndexChanged.connect(lambda i, c=c: o.set(gradient=c.currentData()))
             bar.addWidget(c)
             spin("Opacity", 1, 100, o.opacity * 100, "%", lambda v: o.set(opacity=v / 100))
-            check("Foreground to transparent", o.gradient_transparent, lambda v: o.set(gradient_transparent=v))
+            from .gradienteditor import GradientButton
+            gb = GradientButton(o.gradient_def, self.gradient_store, lambda: (o.primary, o.secondary),
+                                colour_signal=o.colors_changed)
+            gb.changed.connect(lambda g: o.set(gradient_def=g))
+            bar.addWidget(gb)
+            check("Reverse", o.gradient_reverse, lambda v: o.set(gradient_reverse=v))
         elif tool in SHAPE_TOOLS:
             if tool == "custom":
                 bar.addWidget(QLabel("Shape"))
@@ -1373,7 +1380,7 @@ class MainWindow(QMainWindow):
                          ("bg_sampling", str), ("bg_limits", str), ("bg_tolerance", int), ("protect_fg", bool),
                          ("corner_radius", int), ("sides", int), ("star_points", int), ("star_inner", float),
                          ("custom_shape", str), ("symmetry", str), ("sym_count", int),
-                         ("sym_mirror", bool), ("object_mode", str)) + tuple(brushes.TYPES.items()):
+                         ("sym_mirror", bool), ("object_mode", str), ("gradient_reverse", bool)) + tuple(brushes.TYPES.items()):
             v = s.value("tools/" + key)
             if v is not None:
                 try:
@@ -1384,6 +1391,11 @@ class MainWindow(QMainWindow):
             v = s.value("tools/" + key)
             if v and QColor(v).isValid():
                 setattr(o, key, QColor(v))
+        g = gradlib.from_json(s.value("tools/gradient_def") or "")
+        if g is not None:
+            o.gradient_def = g
+        elif o.gradient_transparent:        # the old "Foreground to transparent" box
+            o.gradient_def = gradlib.builtin("Foreground to Transparent")
 
     def _save_tool_settings(self):
         o = self.opts
@@ -1392,9 +1404,10 @@ class MainWindow(QMainWindow):
                     "keep_aspect", "text_family", "text_size", "text_bold", "text_italic", "text_align", "text_aa",
                     "strength", "tone", "sponge", "bg_sampling", "bg_limits", "bg_tolerance", "protect_fg",
                     "corner_radius", "sides", "star_points", "star_inner", "custom_shape", "symmetry", "sym_count",
-                    "sym_mirror", "object_mode") + tuple(brushes.TYPES):
+                    "sym_mirror", "object_mode", "gradient_reverse") + tuple(brushes.TYPES):
             self.settings.setValue("tools/" + key, getattr(o, key))
         self.settings.setValue("tools/primary", o.primary.name())
+        self.settings.setValue("tools/gradient_def", gradlib.to_json(o.gradient_def))
         self.settings.setValue("tools/secondary", o.secondary.name())
 
     # ------------------------------------------------------------ documents
@@ -2349,7 +2362,13 @@ class MainWindow(QMainWindow):
             return
         arr, mask = tgt
         v = self.view
-        dd = dlg.CurvesDialog(self, arr, mask) if key == "curves" else dlg.AdjustDialog(self, title, params, checks)
+        if key == "curves":
+            dd = dlg.CurvesDialog(self, arr, mask)
+        elif key == "gradient_map":
+            from .gradienteditor import GradientMapDialog
+            dd = GradientMapDialog(self, self.gradient_store, None, self.opts.primary, self.opts.secondary)
+        else:
+            dd = dlg.AdjustDialog(self, title, params, checks)
         result = {}
 
         def preview(values):
@@ -2588,6 +2607,9 @@ class MainWindow(QMainWindow):
         kind, orig = l.adjust["kind"], adjlib.copy_adjust(l.adjust)
         if kind == "curves":
             dd = dlg.CurvesDialog(self, ops.to_array(d.composite_below(index)), None, values=orig["params"])
+        elif kind == "gradient_map":
+            from .gradienteditor import GradientMapDialog
+            dd = GradientMapDialog(self, self.gradient_store, orig["params"], self.opts.primary, self.opts.secondary)
         else:
             title, _fn, params, checks = ADJUSTMENTS[kind]
             dd = dlg.AdjustDialog(self, title, params, checks, values=orig["params"])
