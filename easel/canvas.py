@@ -291,6 +291,7 @@ class CanvasView(QAbstractScrollArea):
         doc.layers_changed.connect(self._layers_changed)
         doc.selection_changed.connect(self._selection_changed)
         opts.changed.connect(self.viewport().update)
+        opts.changed.connect(self._brush_cursor_changed)
         opts.colors_changed.connect(self._text_color_from_palette)
         doc.guides_changed.connect(self.viewport().update)
         doc.paths_changed.connect(self._paths_changed)
@@ -610,6 +611,7 @@ class CanvasView(QAbstractScrollArea):
         hb.setValue(int(round(PAD + docpt.x() * z - anchor.x())))
         vb.setValue(int(round(PAD + docpt.y() * z - anchor.y())))
         self.viewport().update()
+        self._brush_cursor_changed()
         self.zoom_changed.emit(z)
 
     def zoom_in(self, anchor=None):
@@ -809,7 +811,7 @@ class CanvasView(QAbstractScrollArea):
             p.drawLine(c + QPointF(-7, 0), c + QPointF(7, 0))
             p.drawLine(c + QPointF(0, -7), c + QPointF(0, 7))
         # brush outline
-        if self.tool in SIZE_TOOLS and self.mouse_doc is not None and self.underMouse() and self.xform is None:
+        if self.tool in SIZE_TOOLS and self.mouse_doc is not None and self.underMouse() and self.xform is None                 and self.opts.size * self.zoom > BRUSH_CURSOR_MAX:
             r = self.opts.size * self.zoom / 2
             c = tr.map(self.mouse_doc)
             if self.tool == "pencil":
@@ -826,12 +828,6 @@ class CanvasView(QAbstractScrollArea):
                     p.drawPath(QTransform().translate(c.x(), c.y()).rotate(-o.angle).map(outline))
                 else:
                     p.drawEllipse(c, rr, rr)
-            if r < 6:
-                p.setPen(QPen(QColor(0, 0, 0, 160), 1))
-                p.drawLine(c + QPointF(-8, 0), c + QPointF(-3, 0))
-                p.drawLine(c + QPointF(3, 0), c + QPointF(8, 0))
-                p.drawLine(c + QPointF(0, -8), c + QPointF(0, -3))
-                p.drawLine(c + QPointF(0, 3), c + QPointF(0, 8))
 
     def _paint_text_edit(self, p):
         ed = self.text_edit
@@ -1520,8 +1516,23 @@ class CanvasView(QAbstractScrollArea):
             "direct_select": Qt.PointingHandCursor,
         }.get(tool, Qt.CrossCursor)
         if tool in SIZE_TOOLS:
-            cur = Qt.BlankCursor if self.opts.size * self.zoom >= 6 else Qt.CrossCursor
+            cur = self.brush_cursor()
         self.viewport().setCursor(cur)
+
+    def brush_cursor(self):
+        """The pointer for painting tools: the brush's own outline at its size on screen. Brushes too big for a
+        pointer hide it and have their outline drawn on the canvas instead."""
+        o = self.opts
+        d = o.size * self.zoom
+        if d > BRUSH_CURSOR_MAX:
+            return QCursor(Qt.BlankCursor)
+        flat = brushes.shaped(self.tool) and o.roundness < 1.0
+        return _outline_cursor(d, o.roundness if flat else 1.0, o.angle if flat else 0,
+                               self.viewport().devicePixelRatioF())
+
+    def _brush_cursor_changed(self):
+        if self.tool in SIZE_TOOLS and self.xform is None and self.text_edit is None:
+            self.viewport().setCursor(self.brush_cursor())
 
     # ------------------------------------------------------------ input
     def event(self, e):
@@ -3242,6 +3253,38 @@ def _scale_quad(q0, handle, start, pt, keep_aspect, from_centre):
 
 
 _rot_cursor = []
+_outline_cursors = {}
+BRUSH_CURSOR_MAX = 300          # screen pixels; bigger brushes draw their outline on the canvas
+BRUSH_CURSOR_MIN = 5            # tiny brushes still show a small, visible circle
+
+
+def _outline_cursor(d, roundness=1.0, angle=0, dpr=1.0):
+    """A pointer that is the brush's outline: a black and a white ring, so it shows on any colour."""
+    d = max(BRUSH_CURSOR_MIN, round(d * 2) / 2)
+    key = (d, round(roundness, 2), round(angle), round(dpr, 2))
+    cur = _outline_cursors.get(key)
+    if cur is None:
+        if len(_outline_cursors) > 64:
+            _outline_cursors.clear()
+        side = int(math.ceil(d)) + 4
+        side += side % 2 == 0           # odd, so the hotspot is the centre pixel
+        pm = QPixmap(int(math.ceil(side * dpr)), int(math.ceil(side * dpr)))
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setBrush(Qt.NoBrush)
+        c = QPointF(side / 2, side / 2)
+        r = d / 2
+        for rr, col in ((r + 0.5, QColor(0, 0, 0, 170)), (max(0.5, r - 0.5), QColor(255, 255, 255, 220))):
+            p.setPen(QPen(col, 1))
+            path = QPainterPath()
+            path.addEllipse(QPointF(0, 0), rr, max(0.5, rr * roundness))
+            p.drawPath(QTransform().translate(c.x(), c.y()).rotate(-angle).map(path))
+        p.end()
+        cur = QCursor(pm, side // 2, side // 2)
+        _outline_cursors[key] = cur
+    return cur
 
 
 def _local(info, pt):

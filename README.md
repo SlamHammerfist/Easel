@@ -115,6 +115,8 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
 - **Brush presets** (options bar, beside Size): Hard Round, Soft Round, Soft Airbrush, Inking Pen, Calligraphy,
   Spray and Stipple, each shown with a sample stroke. *Save as Preset…* keeps the current size, hardness and
   Brush Settings under a name of your own; rename or delete yours from the same menu
+- **Brush-sized pointer**: the Brush, Pencil, Eraser and other painting tools show the brush's outline as the
+  pointer, at its size on screen (flat tips show their shape), instead of crosshairs
 - Shapes (U): Rectangle, Rounded Rectangle (corner radius), Ellipse, Polygon (3–64 sides), Star (points and
   indent), Line, Arrow and **Custom Shape** (heart, speech bubble, check mark, cross, plus, block arrow,
   lightning bolt, cloud, drop, banner). Outline, fill or both; Shift keeps the proportions even, Alt while
@@ -246,6 +248,7 @@ existing installs take the full installer instead.
 .\.venv\Scripts\python tests\properties_test.py    # the Properties panel
 .\.venv\Scripts\python tests\sidebar_test.py       # the customisable sidebar
 .\.venv\Scripts\python tests\wheel_test.py         # the mouse wheel scrolls panels, never changes inputs
+.\.venv\Scripts\python tests\cursor_test.py        # the brush-sized pointer
 .\.venv\Scripts\python tests\updater_test.py       # update checks and downloads, against a local fake GitHub
 .\.venv\Scripts\python tests\update_apply_test.py  # the real update helper on a copy of dist\EaselApp
 ```
