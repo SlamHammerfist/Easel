@@ -1051,6 +1051,8 @@ class LayerStyleDialog(QDialog):
                                                      ("center", "Centre")]),
                    ("color", "Colour", "color"), ("opacity", "Opacity", "pct", 0, 100, " %")],
         "color_overlay": [("color", "Colour", "color"), ("opacity", "Opacity", "pct", 0, 100, " %")],
+        "pattern_overlay": [("spec", "Pattern", "pattern"), ("scale", "Scale", "int", 10, 1000, " %"),
+                            ("opacity", "Opacity", "pct", 0, 100, " %")],
     }
 
     def __init__(self, parent, effects=None, first=None):
@@ -1104,7 +1106,23 @@ class LayerStyleDialog(QDialog):
         for spec in self.FIELDS[k]:
             key, label, kind = spec[:3]
             val = self.fx[k][key]
-            if kind == "color":
+            if kind == "pattern":
+                from .patternui import ColourPair, PatternChooser
+                from . import patterns as patlib
+                store = getattr(self.parent(), "pattern_store", None) or patlib.PatternStore(None)
+                c = PatternChooser(store, val)
+                pair = ColourPair(val["color1"], val["color2"], val["transparent"])
+                pair.setEnabled(not c.is_image())
+
+                def spec_changed(c=c, pair=pair, k=k, key=key):
+                    pair.setEnabled(not c.is_image())
+                    self._set(k, key, patlib.clean_spec(dict(c.value(), **pair.value())))
+                c.changed.connect(spec_changed)
+                pair.changed.connect(spec_changed)
+                form.addRow(label + ":", c)
+                form.addRow("Colours:", pair)
+                self.widgets[k]["colours"] = pair
+            elif kind == "color":
                 c = _ColorButton(val, f"{self.fxlib.LABELS[k]} Colour")
                 c.changed.connect(lambda v, k=k, key=key: self._set(k, key, v))
                 form.addRow(label + ":", c)

@@ -24,6 +24,12 @@ from easel.document import Document, new_image
 from easel.filldialog import FillDialog
 from easel.properties import layer_kind
 
+
+def pick(dd, name):
+    """Choose a pattern by name in a fill window."""
+    i = [dd.pattern.itemText(k) for k in range(dd.pattern.count())].index(name)
+    dd.pattern.setCurrentIndex(i)
+
 passed = failed = 0
 
 
@@ -353,21 +359,21 @@ check("quick_edit_fill" in win.properties.buttons and "quick_rasterize_fill" in 
       "with its quick actions")
 
 n = len(dw.layers)
-run_fill(lambda: win.new_fill_layer("pattern"), lambda dd: dd.pattern.setCurrentIndex(3), accept=False)
+run_fill(lambda: win.new_fill_layer("pattern"), lambda dd: pick(dd, "Polka Dots"), accept=False)
 check(len(dw.layers) == n and dw.history_labels()[0][-1] == "New Color Fill Layer" and not dw.redo_stack,
       "Cancel leaves no layer and no history")
 
 run_fill(lambda: win.new_fill_layer("gradient"), lambda dd: dd.style.setCurrentIndex(dd.style.findData("radial")))
 check(dw.layer.fill["kind"] == "gradient" and dw.layer.fill["params"]["style"] == "radial", "Gradient… too")
-run_fill(lambda: win.new_fill_layer("pattern"), lambda dd: dd.pattern.setCurrentIndex(dd.pattern.findData("Waves")))
+run_fill(lambda: win.new_fill_layer("pattern"), lambda dd: pick(dd, "Waves"))
 check(dw.layer.fill["kind"] == "pattern" and dw.layer.fill["params"]["pattern"] == "Waves", "and Pattern…")
 
 before = ops.to_array(dw.composite())
-run_fill(lambda: win.edit_fill(), lambda dd: dd.pattern.setCurrentIndex(dd.pattern.findData("Grid")), accept=False)
+run_fill(lambda: win.edit_fill(), lambda dd: pick(dd, "Grid"), accept=False)
 check(dw.layer.fill["params"]["pattern"] == "Waves" and (ops.to_array(dw.composite()) == before).all(),
       "cancelling an edit puts everything back")
 k = len(dw.history_labels()[0])
-run_fill(lambda: win.act_edit_fill.trigger(), lambda dd: dd.pattern.setCurrentIndex(dd.pattern.findData("Grid")))
+run_fill(lambda: win.act_edit_fill.trigger(), lambda dd: pick(dd, "Grid"))
 check(dw.layer.fill["params"]["pattern"] == "Grid" and dw.history_labels()[0][-1] == "Edit Pattern Fill" and
       len(dw.history_labels()[0]) == k + 1, "Edit Fill… changes it, in one undo step")
 run_fill(lambda: win.layers.list.fill_double_clicked.emit(dw.active),

@@ -1,4 +1,5 @@
 """Easel main window."""
+import json
 import os
 import sys
 import time
@@ -29,6 +30,7 @@ from .adjustments import ADJUSTMENTS, INSTANT
 from . import gradients as gradlib
 from . import adjustments as adjlib
 from . import fills as filllib
+from . import patterns as patlib
 from . import recovery as reclib
 from . import shapes as shapelib
 from . import warp as warplib
@@ -193,6 +195,7 @@ class MainWindow(QMainWindow):
         self._load_tool_settings()
         self.brush_presets = brushes.PresetStore(self.settings)
         self.gradient_store = gradlib.GradientStore(self.settings)
+        self.pattern_store = patlib.PatternStore(self.settings)
         self.theme_mode = self.settings.value("theme", "system")
         theme.apply(QApplication.instance(), self.theme_mode)
         self.setWindowIcon(app_icon())
@@ -346,6 +349,8 @@ class MainWindow(QMainWindow):
         self.act_delete_key = A("Delete", self.delete_key, "Delete")
         self.act_fill_fg = A("Fill with &Foreground Colour", lambda: self.fill_selection(False), "Alt+Backspace")
         self.act_fill_bg = A("Fill with &Background Colour", lambda: self.fill_selection(True), "Ctrl+Backspace")
+        self.act_fill_pattern = A("Fill with Pa&ttern…", lambda: self.fill_with_pattern())
+        self.act_define_pattern = A("Define &Pattern…", lambda: self.define_pattern())
         self.act_stroke = A("&Stroke Selection…", self.stroke_selection)
         self.act_caf = A("Content-&Aware Fill…", self.content_aware_fill, "Shift+Backspace")
         self.act_liquify = A("&Liquify…", self.liquify, "Ctrl+Shift+X")
@@ -543,7 +548,8 @@ class MainWindow(QMainWindow):
         e.addSeparator()
         e.addActions([self.act_cut, self.act_copy, self.act_copy_merged, self.act_paste, self.act_clear])
         e.addSeparator()
-        e.addActions([self.act_fill_fg, self.act_fill_bg, self.act_caf, self.act_stroke])
+        e.addActions([self.act_fill_fg, self.act_fill_bg, self.act_fill_pattern, self.act_caf, self.act_stroke])
+        e.addAction(self.act_define_pattern)
         e.addSeparator()
         e.addActions([self.act_fill_path, self.act_stroke_path, self.act_transform, self.act_warp])
         i = m.addMenu("&Image")
@@ -1252,6 +1258,25 @@ class MainWindow(QMainWindow):
             check("Sample all layers", o.sample_merged, lambda v: o.set(sample_merged=v))
             check("Smooth edges", o.antialias, lambda v: o.set(antialias=v))
         elif tool == "fill":
+            bar.addWidget(QLabel("Fill"))
+            c = QComboBox()
+            c.setObjectName("fillSource")
+            c.addItem("Foreground", "fg")
+            c.addItem("Pattern", "pattern")
+            c.setCurrentIndex(max(0, c.findData(o.fill_source)))
+            c.setToolTip("Fill with the foreground colour, or with a pattern (a shape pattern uses the "
+                         "foreground and background colours)")
+            bar.addWidget(c)
+            from .patternui import PatternChooser
+            pc = PatternChooser(self.pattern_store, o.fill_pattern)
+            pc.setObjectName("bucketPattern")
+            pc.combo.setIconSize(QSize(18, 18))
+            pc.setMaximumWidth(230)
+            pc.setVisible(o.fill_source == "pattern")
+            pc.changed.connect(lambda pc=pc: o.set(fill_pattern=pc.value()))
+            c.currentIndexChanged.connect(lambda i, c=c, pc=pc: (o.set(fill_source=c.currentData()),
+                                                                 pc.setVisible(c.currentData() == "pattern")))
+            bar.addWidget(pc)
             spin("Tolerance", 0, 255, o.tolerance, "", lambda v: o.set(tolerance=v))
             spin("Opacity", 1, 100, o.opacity * 100, "%", lambda v: o.set(opacity=v / 100))
             check("Contiguous", o.contiguous, lambda v: o.set(contiguous=v))
@@ -1398,7 +1423,8 @@ class MainWindow(QMainWindow):
                          ("bg_sampling", str), ("bg_limits", str), ("bg_tolerance", int), ("protect_fg", bool),
                          ("corner_radius", int), ("sides", int), ("star_points", int), ("star_inner", float),
                          ("custom_shape", str), ("symmetry", str), ("sym_count", int),
-                         ("sym_mirror", bool), ("object_mode", str), ("gradient_reverse", bool)) + tuple(brushes.TYPES.items()):
+                         ("sym_mirror", bool), ("object_mode", str), ("gradient_reverse", bool),
+                         ("fill_source", str)) + tuple(brushes.TYPES.items()):
             v = s.value("tools/" + key)
             if v is not None:
                 try:
@@ -1409,6 +1435,13 @@ class MainWindow(QMainWindow):
             v = s.value("tools/" + key)
             if v and QColor(v).isValid():
                 setattr(o, key, QColor(v))
+        try:
+            fp = patlib.clean_spec(json.loads(s.value("tools/fill_pattern") or "null"))
+            o.fill_pattern = {"pattern": fp["pattern"], "image": fp["image"]}
+        except (TypeError, ValueError):
+            pass
+        if o.fill_source not in ("fg", "pattern"):
+            o.fill_source = "fg"
         g = gradlib.from_json(s.value("tools/gradient_def") or "")
         if g is not None:
             o.gradient_def = g
@@ -1422,10 +1455,11 @@ class MainWindow(QMainWindow):
                     "keep_aspect", "text_family", "text_size", "text_bold", "text_italic", "text_align", "text_aa",
                     "strength", "tone", "sponge", "bg_sampling", "bg_limits", "bg_tolerance", "protect_fg",
                     "corner_radius", "sides", "star_points", "star_inner", "custom_shape", "symmetry", "sym_count",
-                    "sym_mirror", "object_mode", "gradient_reverse") + tuple(brushes.TYPES):
+                    "sym_mirror", "object_mode", "gradient_reverse", "fill_source") + tuple(brushes.TYPES):
             self.settings.setValue("tools/" + key, getattr(o, key))
         self.settings.setValue("tools/primary", o.primary.name())
         self.settings.setValue("tools/gradient_def", gradlib.to_json(o.gradient_def))
+        self.settings.setValue("tools/fill_pattern", json.dumps(o.fill_pattern))
         self.settings.setValue("tools/secondary", o.secondary.name())
 
     # ------------------------------------------------------------ documents
@@ -1572,6 +1606,7 @@ class MainWindow(QMainWindow):
                           self.act_mask_reveal, self.act_mask_hide, self.act_mask_edit, self.act_mask_disable,
                           self.act_mask_apply, self.act_mask_delete, self.act_mask_select, self.act_layer_from_sel,
                           self.act_liquify, self.act_clear, self.act_fill_fg, self.act_fill_bg, self.act_caf,
+                          self.act_fill_pattern,
                           self.act_stroke, self.act_cut, self.act_sel_opaque, *self.adjust_actions.values()):
                     a.setEnabled(False)
                 if not (self.view is not None and self.view.transforming_path()):
@@ -2102,6 +2137,82 @@ class MainWindow(QMainWindow):
         p.fillRect(d.rect, color)
         p.end()
         d.set_layer_image(img)
+
+    def _pattern_filled(self, values, base=None):
+        """What Fill with Pattern makes of the current layer (or mask): the pattern over the selection (or
+        everything)."""
+        d = self.doc
+        img = QImage(base if base is not None else d.target)
+        pat = patlib.render_image(values["spec"], d.width, d.height, values["scale"])
+        p = QPainter(img)
+        if d.selection is not None:
+            p.setClipPath(d.selection)
+        if d.target_locked:
+            p.setCompositionMode(QPainter.CompositionMode_SourceAtop)
+        p.setOpacity(values["opacity"])
+        p.drawImage(0, 0, pat)
+        p.end()
+        return img
+
+    @_need_pixels
+    def fill_with_pattern(self):
+        """Edit > Fill with Pattern: the selection (or the whole layer) filled with a pattern, previewed."""
+        from .patternui import PatternFillDialog
+        d = self.doc
+        l = d.layer
+        last = getattr(self, "_last_pattern_fill", None)
+        dd = PatternFillDialog(self, self.pattern_store, last, self.opts.primary, self.opts.secondary)
+        on_mask = l.editing_mask
+        orig = l.mask if on_mask else l.image
+
+        def put(img):
+            if on_mask:
+                l.mask = img
+            else:
+                l.image = img
+            d.changed.emit(QRect())
+
+        def show(values):
+            put(self._pattern_filled(values, orig) if values else orig)
+        dd.preview.connect(show)
+        ok = dd.exec() == dlg.QDialog.Accepted
+        put(orig)
+        if ok:
+            values = dd.values()
+            self._last_pattern_fill = values
+            img = self._pattern_filled(values)
+            d.checkpoint("Fill with Pattern")
+            d.set_layer_image(img)
+
+    @_need_doc
+    def define_pattern(self):
+        """Edit > Define Pattern: the selected area (or the whole canvas) of the current layer, kept as a
+        pattern you can fill with. A layer with nothing of its own to give (a group, a fill or adjustment layer,
+        or none chosen) gives what you see."""
+        from .patternui import _ask_name
+        d = self.doc
+        rect = d.selection_bounds()
+        if rect.isEmpty():
+            self.hint("The selection is empty. Select the area to make a pattern of.")
+            return None
+        if max(rect.width(), rect.height()) > patlib.MAX_SIDE:
+            self.hint(f"A pattern can be up to {patlib.MAX_SIDE} × {patlib.MAX_SIDE} pixels. Select a smaller area "
+                      f"(this one is {rect.width()} × {rect.height()}).")
+            return None
+        l = d.layer
+        own = d.layer_selected and not l.is_group and l.adjust is None and l.fill is None
+        arr = ops.to_array(l.masked_image() if own else d.composite())
+        arr = arr[rect.y():rect.y() + rect.height(), rect.x():rect.x() + rect.width()]
+        if not arr[..., 3].any():
+            self.hint("There's nothing there to make a pattern of: the area is empty on this layer.")
+            return None
+        name = _ask_name("Define Pattern", "Pattern name:", self.pattern_store.unique_name(), self)
+        if name is None:
+            return None
+        i = self.pattern_store.add(patlib.make_image(name.strip() or self.pattern_store.unique_name(), arr))
+        self.hint(f"“{self.pattern_store.items[i]['name']}” is in your patterns: use it with Edit → Fill with "
+                  "Pattern, the Paint Bucket, fill layers or Pattern Overlay.")
+        return i
 
     @_need_pixels
     def content_aware_fill(self):
@@ -2642,7 +2753,7 @@ class MainWindow(QMainWindow):
             return False
         d.set_active(index)
         orig, orig_img = filllib.copy_fill(l.fill), l.image
-        dd = FillDialog(self, orig, self.gradient_store, self.opts.primary, self.opts.secondary)
+        dd = FillDialog(self, orig, self.gradient_store, self.opts.primary, self.opts.secondary, self.pattern_store)
 
         def show(fill):
             fill = fill or orig

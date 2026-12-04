@@ -1,4 +1,4 @@
-"""Layer effects (a layer style): drop shadow, outer glow, stroke and colour overlay.
+"""Layer effects (a layer style): drop shadow, outer glow, stroke, colour overlay and pattern overlay.
 
 Effects are settings stored on a layer (`Layer.effects`) and drawn when the image is composited, so they
 follow the layer's pixels as you paint, move or transform it, and can be changed or turned off at any time.
@@ -8,8 +8,10 @@ Everything is worked out from the layer's transparency (its alpha, after its mas
     outer glow    the alpha, grown by `spread` and blurred by `size`
     stroke        a band `size` wide outside, inside or centred on the edge of the alpha
     colour overlay  the layer's colours replaced by one colour (keeping its alpha)
+    pattern overlay the layer's colours covered by a pattern (see patterns.py), lined up with the canvas
 
-They are stacked like Photoshop's defaults: shadow, then glow, under the layer; the overlay on the layer;
+They are stacked like Photoshop's defaults: shadow, then glow, under the layer; the pattern overlay, then the
+colour overlay, on the layer;
 the stroke on top. The shadow and glow are hidden where the layer itself is opaque ("knocked out").
 """
 import copy
@@ -18,15 +20,18 @@ import math
 
 import numpy as np
 
-EFFECTS = ("drop_shadow", "outer_glow", "stroke", "color_overlay")
+from . import patterns as patlib
+
+EFFECTS = ("drop_shadow", "outer_glow", "stroke", "color_overlay", "pattern_overlay")
 LABELS = {"drop_shadow": "Drop Shadow", "outer_glow": "Outer Glow", "stroke": "Stroke",
-          "color_overlay": "Colour Overlay"}
+          "color_overlay": "Colour Overlay", "pattern_overlay": "Pattern Overlay"}
 DEFAULTS = {
     "drop_shadow": {"on": False, "color": "#000000", "opacity": 0.6, "angle": 120, "distance": 8, "size": 10,
                     "spread": 0},
     "outer_glow": {"on": False, "color": "#ffe08a", "opacity": 0.75, "size": 18, "spread": 0},
     "stroke": {"on": False, "color": "#000000", "opacity": 1.0, "size": 3, "position": "outside"},
     "color_overlay": {"on": False, "color": "#e11d48", "opacity": 1.0},
+    "pattern_overlay": {"on": False, "opacity": 1.0, "scale": 100.0, "spec": patlib.default_spec("#303030", "#ffffff")},
 }
 MAX_SIZE = 250
 
@@ -42,8 +47,11 @@ def normalized(fx):
     out = default_effects()
     for k in EFFECTS:
         for key, val in (fx.get(k) or {}).items():
-            if key in out[k]:
+            if key == "spec":
+                out[k][key] = patlib.clean_spec(val)
+            elif key in out[k]:
                 out[k][key] = type(out[k][key])(val) if not isinstance(out[k][key], bool) else bool(val)
+        out["pattern_overlay"]["scale"] = min(1000.0, max(10.0, out["pattern_overlay"]["scale"]))
     return out
 
 
@@ -150,9 +158,10 @@ def _rgb(hexcolor):
 
 # ------------------------------------------------------------------ rendering
 
-def render(arr, fx):
+def render(arr, fx, origin=(0, 0)):
     """Apply the effects to (h, w, 4) uint8 straight RGBA pixels (which should include a margin of
-    `reach(fx)` around the area you need). Returns the styled pixels, same shape."""
+    `reach(fx)` around the area you need), whose top-left corner is at `origin` on the canvas (so patterns
+    line up). Returns the styled pixels, same shape."""
     if not active(fx):
         return arr
     A = arr[..., 3].astype(np.float32) / 255.0
@@ -180,6 +189,11 @@ def render(arr, fx):
         over(_rgb(e["color"]), g * e["opacity"] * (1.0 - A))
     # the layer itself
     rgb = arr[..., :3].astype(np.float32) / 255.0
+    e = fx["pattern_overlay"]
+    if e["on"]:
+        pat = patlib.render(e["spec"], arr.shape[1], arr.shape[0], e["scale"], origin).astype(np.float32) / 255.0
+        k = pat[..., 3:4] * e["opacity"]
+        rgb = rgb * (1.0 - k) + pat[..., :3] * k
     e = fx["color_overlay"]
     if e["on"]:
         rgb = rgb * (1.0 - e["opacity"]) + _rgb(e["color"]) * e["opacity"]

@@ -12,12 +12,6 @@ from . import gradienteditor as GE
 from . import gradients as G
 
 
-def pattern_icon(name, c1="#000000", c2="#ffffff", size=40):
-    from .imageops import to_qimage
-    f = F.new("pattern", {"pattern": name, "color1": c1, "color2": c2, "scale": 100.0 * 20 / F.TILE})
-    return QIcon(QPixmap.fromImage(to_qimage(F.render_array(f, size, size))))
-
-
 class ColourSwatch(QPushButton):
     """A button showing a colour; click it to choose another."""
     changed = Signal(str)
@@ -66,7 +60,7 @@ class FillDialog(QDialog):
     """values() is the fill; previewed through `preview(fill)` (an empty dict while Preview is off)."""
     preview = Signal(dict)
 
-    def __init__(self, parent, fill, store=None, fg="#000000", bg="#ffffff"):
+    def __init__(self, parent, fill, store=None, fg="#000000", bg="#ffffff", patterns=None):
         super().__init__(parent)
         self.kind = fill["kind"]
         self.fg, self.bg = fg, bg
@@ -78,7 +72,7 @@ class FillDialog(QDialog):
         elif self.kind == "gradient":
             self._gradient(lay, p, store)
         else:
-            self._pattern(lay, p)
+            self._pattern(lay, p, patterns)
         bottom = QHBoxLayout()
         self.show_preview = QCheckBox("Preview")
         self.show_preview.setChecked(True)
@@ -160,47 +154,32 @@ class FillDialog(QDialog):
         form.addRow("", checks)
         lay.addLayout(form)
 
-    def _pattern(self, lay, p):
+    def _pattern(self, lay, p, patterns):
+        from .patternui import ColourPair, PatternChooser
         form = QFormLayout()
-        self.pattern = QComboBox()
+        self.chooser = PatternChooser(patterns, p)
+        self.pattern = self.chooser.combo
         self.pattern.setObjectName("fillPattern")
-        self.pattern.setIconSize(QSize(32, 32))
-        for name in F.PATTERNS:
-            self.pattern.addItem(pattern_icon(name, size=32), name, name)
-        self.pattern.setCurrentIndex(self.pattern.findData(p["pattern"]))
-        self.pattern.currentIndexChanged.connect(self._schedule)
-        form.addRow("Pattern", self.pattern)
-        cols = QHBoxLayout()
-        self.color1 = ColourSwatch(p["color1"], "Shape colour")
-        self.color2 = ColourSwatch(p["color2"], "Background colour")
-        swap = QPushButton("⇄")
-        swap.setToolTip("Swap the two colours")
-        swap.setFixedWidth(30)
-        swap.clicked.connect(self.swap_colours)
-        self.transparent = QCheckBox("Transparent background")
-        self.transparent.setChecked(p["transparent"])
-        self.transparent.toggled.connect(self.color2.setDisabled)
-        self.color2.setDisabled(p["transparent"])
-        for w in (self.color1, swap, self.color2):
-            cols.addWidget(w)
-        cols.addStretch(1)
-        self.color1.changed.connect(self._schedule)
-        self.color2.changed.connect(self._schedule)
-        self.transparent.toggled.connect(self._schedule)
-        form.addRow("Colours", cols)
-        form.addRow("", self.transparent)
+        self.chooser.changed.connect(self._pattern_changed)
+        form.addRow("Pattern", self.chooser)
+        self.colours = ColourPair(p["color1"], p["color2"], p["transparent"])
+        self.color1, self.color2, self.transparent = self.colours.color1, self.colours.color2, self.colours.transparent
+        self.colours.changed.connect(self._schedule)
+        form.addRow("Colours", self.colours)
         self.scale = _spin(10, 1000, p["scale"], " %")
         self.scale.setObjectName("fillScale")
-        self.scale.setToolTip(f"100% makes each tile {F.TILE} pixels across")
+        self.scale.setToolTip(f"100%: a shape pattern's tile is {F.TILE} pixels across, an image pattern its own size")
         self.scale.valueChanged.connect(self._schedule)
         form.addRow("Scale", self.scale)
         lay.addLayout(form)
+        self.colours.setEnabled(not self.chooser.is_image())
+
+    def _pattern_changed(self):
+        self.colours.setEnabled(not self.chooser.is_image())    # an image pattern has its own colours
+        self._schedule()
 
     def swap_colours(self):
-        a, b = self.color1.colour, self.color2.colour
-        self.color1.set_colour(b, emit=False)
-        self.color2.set_colour(a, emit=False)
-        self._schedule()
+        self.colours.swap()
 
     # ------------------------------------------------------------ results
     def _schedule(self, *a):
@@ -218,6 +197,5 @@ class FillDialog(QDialog):
                  "reverse": self.reverse.isChecked(), "dither": self.dither.isChecked(),
                  "offset_x": float(self.offset_x.value()), "offset_y": float(self.offset_y.value())}
         else:
-            p = {"pattern": self.pattern.currentData(), "color1": self.color1.colour, "color2": self.color2.colour,
-                 "transparent": self.transparent.isChecked(), "scale": float(self.scale.value())}
+            p = dict(self.chooser.value(), **self.colours.value(), scale=float(self.scale.value()))
         return F.new(self.kind, p)

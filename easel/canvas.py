@@ -21,6 +21,7 @@ from . import paths as pathlib
 from . import brushes
 from . import warp as warplib
 from . import gradients as gradlib
+from . import patterns as patlib
 from .brushes import brush_tip
 from . import imageops as ops
 from . import text as textlib
@@ -200,6 +201,8 @@ class ToolOptions(QObject):
         self.gradient_transparent = False   # (before 0.33: now the Foreground to Transparent preset)
         self.gradient_def = gradlib.builtin(gradlib.DEFAULT)    # the Gradient tool's gradient (see gradients.py)
         self.gradient_reverse = False
+        self.fill_source = "fg"         # Paint Bucket: "fg" (the foreground colour) or "pattern"
+        self.fill_pattern = {"pattern": "Checkerboard", "image": None}   # (see patterns.py; shapes use fg / bg)
         self.antialias = True
         self.show_controls = False      # Move tool: box with transform handles around the content
         self.keep_aspect = False        # Free Transform: width and height scale together (Shift flips it)
@@ -2451,10 +2454,16 @@ class CanvasView(QAbstractScrollArea):
         arr = ops.to_array(src)
         mask = ops.flood_mask(arr, x, y, self.opts.tolerance, self.opts.contiguous)
         h, w = mask.shape
-        fill = arr.copy()
-        c = self.opts.primary
-        fill[...] = (c.red(), c.green(), c.blue(), 0)
-        fill[..., 3] = mask.astype("uint8") * 255
+        o = self.opts
+        if o.fill_source == "pattern":
+            spec = patlib.clean_spec(dict(o.fill_pattern, color1=o.primary.name(), color2=o.secondary.name()))
+            fill = patlib.render(spec, w, h).copy()
+            fill[..., 3] = (fill[..., 3].astype("uint16") * mask).astype("uint8")
+        else:
+            fill = arr.copy()
+            c = o.primary
+            fill[...] = (c.red(), c.green(), c.blue(), 0)
+            fill[..., 3] = mask.astype("uint8") * 255
         fimg = ops.to_qimage(fill)
         out = QImage(self.doc.target).copy()
         p = QPainter(out)

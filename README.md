@@ -104,13 +104,18 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
   applies it to the layer below; .ora files keep it
 - **Fill layers** (*Layer → New Fill Layer*, or the ◐ button in the Layers panel): a **Solid Color**, a
   **Gradient** (any preset or your own; linear, radial, angle, reflected or diamond, with angle, scale, offset,
-  Reverse and Dither) or a **Pattern** (checkerboard, stripes, dots, grid, bricks, waves… in two colours, or one
-  on transparent, at any scale) that fills the canvas and stays editable: *Edit Fill…* or double-click its
+  Reverse and Dither) or a **Pattern** (one of your own, or checkerboard, stripes, dots, grid, bricks, waves… in two
+  colours or one on transparent, at any scale) that fills the canvas and stays editable: *Edit Fill…* or double-click its
   thumbnail. Paint its mask to choose where it shows (with a selection, it starts out showing only there); it
   takes opacity, blend modes and layer styles, refills the canvas after Image Size, Canvas Size, Crop or Rotate,
   and .ora files keep it. *Rasterize Fill Layer* makes it ordinary pixels
+- **Patterns**: *Edit → Define Pattern…* keeps the selected area of the current layer (up to 1024 × 1024) as a
+  pattern of your own; the ⋯ menu beside any pattern list adds one from an image file, and renames or deletes yours.
+  Fill with them using *Edit → Fill with Pattern…* (scale and opacity, previewed), the Paint Bucket (*Fill:
+  Pattern* in its options bar), pattern fill layers, or the **Pattern Overlay** layer style. Patterns repeat from
+  the canvas's corner, so separate fills line up, and images that use one keep it even if you delete it
 - **Layer effects** (*Layer → Layer Style…*): Drop Shadow (colour, opacity, angle, distance, spread, size), Outer
-  Glow, Stroke (outside, inside or centred) and Colour Overlay, previewed live. They follow the layer as you
+  Glow, Stroke (outside, inside or centred), Colour Overlay and Pattern Overlay, previewed live. They follow the layer as you
   paint, move or transform it and can be changed or cleared any time; the layer shows **fx** (double-click it to
   edit). Merging bakes them into pixels, and .ora files keep them (other programs show the layer without them)
 - **Layer masks**: hide parts of a layer without erasing them. Paint black to hide and white to show (grey
@@ -265,6 +270,7 @@ existing installs take the full installer instead.
 .\.venv\Scripts\python tests\objectselect_test.py  # Object Selection
 .\.venv\Scripts\python tests\gradient_test.py      # gradients, the Gradient Editor, Gradient Map
 .\.venv\Scripts\python tests\fill_test.py          # fill layers (colour, gradient, pattern)
+.\.venv\Scripts\python tests\pattern_test.py       # patterns: Define Pattern, Fill with Pattern, bucket, overlay
 .\.venv\Scripts\python tests\controls_test.py      # the Move tool's transform controls
 .\.venv\Scripts\python tests\text_test.py          # editable text layers
 .\.venv\Scripts\python tests\curves_test.py        # curves

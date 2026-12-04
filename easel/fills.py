@@ -7,8 +7,8 @@ A fill is {"kind": "solid" | "gradient" | "pattern", "params": {...}}:
   gradient: {"gradient": a gradient (gradients.py) with fixed colours, "style": one of STYLES, "angle": degrees
              (0 = left to right, 90 = bottom to top), "scale": percent, "reverse": bool, "dither": bool,
              "offset_x" / "offset_y": percent of the canvas the centre is moved by}
-  pattern:  {"pattern": one of PATTERNS, "color1": "#rrggbb" (the shapes), "color2": "#rrggbb" (between them),
-             "transparent": bool (nothing between the shapes), "scale": percent (100 = a 32 px tile)}
+  pattern:  a pattern spec (see patterns.py: a shape pattern in two colours, or an image pattern) and
+             "scale": percent (100 = a 32 px tile for shapes, an image pattern's own size)
 """
 import copy
 import json
@@ -18,12 +18,13 @@ import numpy as np
 from PySide6.QtGui import QColor
 
 from . import gradients as G
+from . import patterns as P
 
 KINDS = {"solid": "Color Fill", "gradient": "Gradient Fill", "pattern": "Pattern Fill"}
 STYLES = {"linear": "Linear", "radial": "Radial", "angle": "Angle", "reflected": "Reflected", "diamond": "Diamond"}
-PATTERNS = ["Checkerboard", "Stripes", "Diagonal Stripes", "Polka Dots", "Grid", "Bricks", "Diamonds",
-            "Triangles", "Waves"]
-TILE = 32                 # a pattern tile's size at 100%
+PATTERNS = P.SHAPES
+TILE = P.TILE
+pattern_tile = P.shape_tile
 
 
 def _hex(c, default="#000000"):
@@ -47,8 +48,7 @@ def default_params(kind, fg="#000000", bg="#ffffff"):
         return {"gradient": g, "style": "linear", "angle": 90.0, "scale": 100.0, "reverse": False, "dither": True,
                 "offset_x": 0.0, "offset_y": 0.0}
     if kind == "pattern":
-        return {"pattern": PATTERNS[0], "color1": _hex(fg), "color2": _hex(bg, "#ffffff"), "transparent": False,
-                "scale": 100.0}
+        return dict(P.default_spec(fg, bg), scale=100.0)
     raise ValueError(f"unknown fill kind {kind!r}")
 
 
@@ -68,9 +68,7 @@ def clean_params(kind, params):
                 "scale": _num(p.get("scale"), 10, 1000, 100.0), "reverse": bool(p.get("reverse", False)),
                 "dither": bool(p.get("dither", True)), "offset_x": _num(p.get("offset_x"), -100, 100, 0.0),
                 "offset_y": _num(p.get("offset_y"), -100, 100, 0.0)}
-    pat = p.get("pattern") if p.get("pattern") in PATTERNS else d["pattern"]
-    return {"pattern": pat, "color1": _hex(p.get("color1"), d["color1"]), "color2": _hex(p.get("color2"), "#ffffff"),
-            "transparent": bool(p.get("transparent", False)), "scale": _num(p.get("scale"), 10, 1000, 100.0)}
+    return dict(P.clean_spec(p), scale=_num(p.get("scale"), 10, 1000, 100.0))
 
 
 def new(kind, params=None, fg="#000000", bg="#ffffff"):
@@ -109,7 +107,7 @@ def summary(f):
         return p["color"]
     if f["kind"] == "gradient":
         return f"{p['gradient']['name']}, {STYLES[p['style']].lower()}"
-    return p["pattern"]
+    return P.spec_name(p)
 
 
 # ------------------------------------------------------------ drawing
@@ -167,53 +165,5 @@ def _gradient(p, w, h):
     return np.clip(np.rint(out), 0, 255).astype(np.uint8)
 
 
-def _tile_shape(name, u, v):
-    """Coverage (bool) of the shapes in one tile; u, v in 0..1 across and down it."""
-    if name == "Checkerboard":
-        return (u < 0.5) ^ (v < 0.5)
-    if name == "Stripes":
-        return u < 0.5
-    if name == "Diagonal Stripes":
-        return ((u + v) % 0.5) < 0.25
-    if name == "Polka Dots":
-        return (u - 0.5) ** 2 + (v - 0.5) ** 2 < 0.3 ** 2
-    if name == "Grid":
-        return (u < 0.1) | (v < 0.1)
-    if name == "Bricks":
-        row = v >= 0.5
-        uu = (u + np.where(row, 0.5, 0.0)) % 1.0
-        return (uu < 0.06) | ((v % 0.5) < 0.06)
-    if name == "Diamonds":
-        return np.abs(u - 0.5) + np.abs(v - 0.5) < 0.4
-    if name == "Triangles":
-        return v > np.abs(2 * u - 1) * 0.9 + 0.05
-    if name == "Waves":
-        return np.abs(v - 0.5 - 0.22 * np.sin(2 * math.pi * u)) < 0.14
-    return np.zeros(np.broadcast(u, v).shape, bool)
-
-
-def pattern_tile(name, size, ss=4):
-    """(size, size) float32 coverage of one tile, anti-aliased by sampling each pixel ss x ss times."""
-    k = size * ss
-    c = (np.arange(k, dtype=np.float32) + 0.5) / k
-    cov = _tile_shape(name, c[None, :], c[:, None]).astype(np.float32)
-    cov = np.broadcast_to(cov, (k, k))
-    return cov.reshape(size, ss, size, ss).mean(axis=(1, 3))
-
-
 def _pattern(p, w, h):
-    size = max(4, int(round(TILE * p["scale"] / 100)))
-    tile = pattern_tile(p["pattern"], size)
-    cov = np.tile(tile, (h // size + 1, w // size + 1))[:h, :w][..., None]
-    c1 = QColor(p["color1"])
-    c2 = QColor(p["color2"])
-    a = np.array([c1.red(), c1.green(), c1.blue()], np.float32)
-    b = np.array([c2.red(), c2.green(), c2.blue()], np.float32)
-    out = np.empty((h, w, 4), np.float32)
-    if p["transparent"]:
-        out[..., :3] = a
-        out[..., 3:] = cov * 255
-    else:
-        out[..., :3] = a * cov + b * (1 - cov)
-        out[..., 3] = 255
-    return np.clip(np.rint(out), 0, 255).astype(np.uint8)
+    return P.render(p, w, h, p["scale"])

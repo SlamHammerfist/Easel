@@ -1692,7 +1692,7 @@ def render_effects(img, mask, effects, rect):
     # work only on the layer's content and the effects around it
     x0, y0 = max(0, b[0] - r), max(0, b[1] - r)
     x1, y1 = min(arr.shape[1], b[0] + b[2] + r), min(arr.shape[0], b[1] + b[3] + r)
-    styled = fxlib.render(arr[y0:y1, x0:x1], effects)
+    styled = fxlib.render(arr[y0:y1, x0:x1], effects, (area.x() + x0, area.y() + y0))
     p = QPainter(out)
     p.setCompositionMode(QPainter.CompositionMode_Source)
     p.drawImage(area.x() + x0 - rect.x(), area.y() + y0 - rect.y(), to_qimage(styled))
