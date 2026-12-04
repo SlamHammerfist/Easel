@@ -152,6 +152,12 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
 - **Select → Color Range…**: select by a colour picked from a preview (with fuzziness), a hue range (Reds,
   Greens, Blues…) or by brightness (Highlights, Midtones, Shadows), as a new selection or added, subtracted or
   intersected
+- **Select → Select and Mask…** (Alt+Ctrl+R): refine a selection's edge in a window with a live preview
+  (Overlay, On Black, On White, Black & White, Original). **Radius** and the **Refine Edge Brush** work out
+  see-through edges such as hair and fur from the colours; **Smooth**, **Feather**, **Contrast** and **Shift
+  Edge** tidy the result, and the **Brush** paints the selection in or out (Alt). Output to a selection (soft
+  edges kept), a layer mask, a new layer, or a new layer with a layer mask; **Decontaminate Colours** takes the
+  background's colour out of the edges of a new layer
 - Selections combine: Shift adds, Alt subtracts, Shift+Alt intersects; grow, shrink, feather, inverse,
   select layer pixels. Painting, fills and filters stay inside the selection.
 
@@ -240,6 +246,7 @@ existing installs take the full installer instead.
 .\.venv\Scripts\python tests\transform_test.py     # free transform
 .\.venv\Scripts\python tests\warp_test.py          # Warp
 .\.venv\Scripts\python tests\symmetry_test.py      # symmetry painting
+.\.venv\Scripts\python tests\selectmask_test.py    # Select and Mask
 .\.venv\Scripts\python tests\controls_test.py      # the Move tool's transform controls
 .\.venv\Scripts\python tests\text_test.py          # editable text layers
 .\.venv\Scripts\python tests\curves_test.py        # curves

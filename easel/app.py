@@ -416,6 +416,9 @@ class MainWindow(QMainWindow):
         self.act_sel_all = A("&All", lambda: self.doc and self.doc.select_all(), "Ctrl+A")
         self.act_deselect = A("&Deselect", lambda: self.doc and self.doc.deselect(), "Ctrl+D")
         self.act_color_range = A("&Color Range…", self.color_range)
+        self.act_select_mask = A("Select and &Mask…", self.select_and_mask, "Alt+Ctrl+R")
+        self.act_select_mask.setToolTip("Refine the selection's edge – hair, fur, soft edges – and output it as a "
+                                        "selection, a layer mask or a new layer")
         self.act_sel_inv = A("&Inverse", lambda: self.doc and self.doc.invert_selection(), "Ctrl+Shift+I")
         self.act_sel_opaque = A("Select Layer &Pixels", self.select_opaque)
         self.act_deselect_layers = A("Deselect &Layers", lambda: self.doc and (
@@ -581,6 +584,7 @@ class MainWindow(QMainWindow):
         s.addAction(self.act_sel_opaque)
         s.addAction(self.act_deselect_layers)
         s.addAction(self.act_color_range)
+        s.addAction(self.act_select_mask)
         mod = s.addMenu("&Modify")
         mod.addActions([self.act_sel_grow, self.act_sel_shrink, self.act_sel_feather])
         s.addSeparator()
@@ -2274,6 +2278,30 @@ class MainWindow(QMainWindow):
         return ops.to_array(d.target), d.selection_mask()
 
     @_need_doc
+    def select_and_mask(self):
+        """Select > Select and Mask: refine the selection's edge in a window of its own."""
+        from .selectmask import SelectMaskDialog
+        d = self.doc
+        l = d.layer
+        can_layer = not l.is_group and l.adjust is None
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            everything = ops.to_array(d.composite())
+            src = ops.to_array(l.image) if can_layer else everything
+            dd = SelectMaskDialog(self, src, d.selection_mask(), self.settings, everything, can_layer)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if dd.exec() != dlg.QDialog.Accepted:
+            return
+        out = dd.output()
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            alpha = dd.result_alpha()
+            pixels = dd.result_pixels() if out.startswith("new_") else None
+            d.apply_refined(alpha, out, pixels)
+        finally:
+            QApplication.restoreOverrideCursor()
+
     @_need_doc
     def color_range(self):
         """Select > Color Range: select pixels by colour, hue range or brightness."""
@@ -2409,6 +2437,7 @@ class MainWindow(QMainWindow):
         soft = ops.gaussian_blur_f(m, r)[..., 0]
         d.checkpoint("Feather")
         d._mask_cache = np.clip(soft + 0.5, 0, 255).astype(np.uint8)
+        d._soft_selection = True
         d.selection_changed.emit()
         self.hint(f"Feathered by {r} px: adjustments and filters now fade out at the edge.")
 

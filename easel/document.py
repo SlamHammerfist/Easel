@@ -273,7 +273,8 @@ class Document(QObject):
     def _state(self):
         return {"w": self.width, "h": self.height, "layers": [l.copy() for l in self.layers],
                 "active": self.active, "sel": QPainterPath(self.selection) if self.selection is not None else None,
-                "guides": list(self.guides), "paths": pathlib.copy_paths(self.paths), "active_path": self.active_path}
+                "guides": list(self.guides), "paths": pathlib.copy_paths(self.paths), "active_path": self.active_path,
+                "soft": self._mask_cache if getattr(self, "_soft_selection", False) else None}
 
     def _restore(self, s):
         resized = (s["w"], s["h"]) != (self.width, self.height)
@@ -285,7 +286,8 @@ class Document(QObject):
         self.paths = pathlib.copy_paths(s.get("paths", []))
         ap = s.get("active_path")
         self.active_path = ap if ap is not None and ap < len(self.paths) else None
-        self._mask_cache = None
+        self._mask_cache = s.get("soft")
+        self._soft_selection = self._mask_cache is not None
         self.guides_changed.emit()
         self.paths_changed.emit()
         if resized:
@@ -1003,7 +1005,62 @@ class Document(QObject):
             self.checkpoint(label)
         self.selection = path
         self._mask_cache = None
+        self._soft_selection = False
         self.selection_changed.emit()
+
+    def set_soft_selection(self, values, label="Select"):
+        """A selection with soft edges: (h, w) uint8, 0 = not selected … 255 = selected. Its outline (shown by
+        the marching ants, and used by tools that need one) runs where it's half selected; fills, filters and
+        adjustments use the soft values."""
+        import numpy as np
+        hard = values >= 128
+        if not hard.any() and not (values > 0).any():
+            self.set_selection(None, label)
+            return
+        self.checkpoint(label)
+        self.selection = mask_to_path(hard) if hard.any() else None
+        if self.selection is None:
+            self._mask_cache = None
+            self._soft_selection = False
+        else:
+            self._mask_cache = np.ascontiguousarray(values, dtype=np.uint8)
+            self._soft_selection = not np.isin(values, (0, 255)).all()
+        self.selection_changed.emit()
+
+    def apply_refined(self, alpha, output, pixels=None):
+        """Select and Mask's result, as one undo step. alpha: (h, w) uint8; output: 'selection' | 'layer_mask' |
+        'new_layer' | 'new_layer_mask'; pixels: (h, w, 4) RGBA for the new layers (the layer's own, or with
+        the edge colours cleaned up)."""
+        from .imageops import gray_image, to_qimage
+        import numpy as np
+        if output == "selection":
+            self.set_soft_selection(alpha, "Select and Mask")
+            return
+        l = self.layer
+        self.checkpoint("Select and Mask")
+        self.selection = None
+        self._mask_cache = None
+        self._soft_selection = False
+        if output == "layer_mask":
+            l.mask = gray_image(alpha)
+            l.mask_enabled = True
+            l.edit_mask = False
+        else:
+            rgba = np.array(pixels, dtype=np.uint8, copy=True)
+            if output == "new_layer":
+                rgba[..., 3] = (rgba[..., 3].astype(np.uint16) * alpha // 255).astype(np.uint8)
+                mask = None
+            else:
+                mask = gray_image(alpha)
+            new = Layer(f"{l.name} copy", to_qimage(rgba), opacity=l.opacity, blend=l.blend, mask=mask,
+                        parent=l.parent)
+            i = self.active
+            self.layers.insert(i + 1, new)
+            l.visible = False               # the original stays, hidden, in case it's needed again
+            self.active = i + 1
+        self.selection_changed.emit()
+        self.layers_changed.emit()
+        self.changed.emit(QRect())
 
     def combine_selection(self, path, mode, label="Select"):
         """mode: 'new' | 'add' | 'subtract' | 'intersect'"""
