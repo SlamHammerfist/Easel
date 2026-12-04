@@ -229,6 +229,24 @@ class Document(QObject):
                 s -= 1
         return s
 
+    def layer_bounds(self, i=None):
+        """The box round what layer i (default: the active one) shows: its pixels (or, for a group, its
+        layers' pixels), ignoring masks. None if it's empty or has no pixels of its own (an adjustment layer)."""
+        from .imageops import bbox, to_array
+        i = self.active if i is None else i
+        l = self.layers[i]
+        if l.is_group:
+            total = None
+            for j in range(self.block_start(i), i):
+                r = None if self.layers[j].is_group else self.layer_bounds(j)
+                if r is not None:
+                    total = r if total is None else total.united(r)
+            return total
+        if l.adjust is not None:
+            return None
+        b = bbox(to_array(l.image)[..., 3] > 0)
+        return QRect(*b) if b else None
+
     def children(self, i):
         """Indices of a group's own layers (not deeper ones), bottom first."""
         uid = self.layers[i].uid
@@ -1209,16 +1227,17 @@ class Document(QObject):
         return True
 
     # ------------------------------------------------------------ layer transforms
-    def transform_layer(self, transform, label="Transform", smooth=True):
-        """Apply a QTransform (document coordinates) to the active layer, or to the selected pixels.
-        A group: all of its layers (whole)."""
+    def transform_layer(self, transform, label="Transform", smooth=True, whole=False):
+        """Apply a QTransform (document coordinates) to the active layer, or to the selected pixels
+        (`whole`: the whole layer even when there's a selection). A group: all of its layers (whole)."""
         if self.layer.is_group:
             self._transform_group(transform, label, smooth)
             return
         self.checkpoint(label)
         l = self.layer
-        carry_mask = l.mask is not None and not l.editing_mask and self.selection is None
-        if l.text is not None and not l.editing_mask and self.selection is None:
+        sel = None if whole else self.selection
+        carry_mask = l.mask is not None and not l.editing_mask and sel is None
+        if l.text is not None and not l.editing_mask and sel is None:
             self._retext(l, transform)
             if carry_mask:
                 l.mask = transform_mask(l.mask, transform, smooth)
@@ -1226,7 +1245,7 @@ class Document(QObject):
             self.layers_changed.emit()
             return
         src = self.target
-        mask = self.selection
+        mask = sel
         out = QImage(src)
         p = QPainter(out)
         if mask is not None:
@@ -1265,6 +1284,26 @@ class Document(QObject):
             self.selection = transform.map(mask)
             self._mask_cache = None
             self.selection_changed.emit()
+        self.changed.emit(QRect())
+        self.layers_changed.emit()
+
+    def resize_layer(self, src, dst, label="Resize Layer"):
+        """Scale the active layer's contents from box `src` to box `dst` (QRects). A pixel layer is resampled from
+        just that box, so the result fills `dst` exactly instead of spilling a soft pixel over its edges."""
+        t = QTransform().translate(dst.x(), dst.y()).scale(dst.width() / src.width(), dst.height() / src.height())             .translate(-src.x(), -src.y())
+        l = self.layer
+        if l.is_group or l.text is not None or l.editing_mask or l.adjust is not None:
+            self.transform_layer(t, label, True, whole=True)
+            return
+        self.checkpoint(label)
+        piece = l.image.copy(src).scaled(dst.width(), dst.height(), Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        out = new_image(self.width, self.height)
+        p = QPainter(out)
+        p.drawImage(dst.topLeft(), piece)
+        p.end()
+        l.image = out
+        if l.mask is not None:
+            l.mask = transform_mask(l.mask, t, True)
         self.changed.emit(QRect())
         self.layers_changed.emit()
 

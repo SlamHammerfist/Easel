@@ -44,6 +44,12 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
   image deletes its copy. Turn it off under *File → Save Recovery Copies Automatically*
 - New image presets (HD, 4K, A4/Letter @ 300 dpi, social sizes…), new from clipboard, open as layers
 - History panel: click any step to go back to it
+- **Properties panel** (tab beside Layers): shows what the current layer is (pixel, text, group, adjustment) and
+  its contents' width, height and position. Type new values to resize (keeping proportions, or not) or move it,
+  type an angle to rotate it, or use Flip H / Flip V / 90°. **Align** lines it up with the canvas, or with the
+  selection if there is one. **Quick actions** suit the layer (Free Transform, Select Pixels, Layer Style,
+  Liquify, Edit Text, Rasterize, Edit Adjustment, Ungroup, mask commands), plus Image Size, Canvas Size, Trim,
+  Crop to Selection and Rotate for the canvas
 
 **Layers**
 - Add, duplicate, delete, rename, drag to reorder, show/hide, opacity, lock transparent pixels
@@ -229,6 +235,7 @@ existing installs take the full installer instead.
 .\.venv\Scripts\python tests\brushes_test.py       # brush settings and pen pressure
 .\.venv\Scripts\python tests\presets_test.py       # brush presets
 .\.venv\Scripts\python tests\liquify_test.py       # Filter > Liquify
+.\.venv\Scripts\python tests\properties_test.py    # the Properties panel
 .\.venv\Scripts\python tests\updater_test.py       # update checks and downloads, against a local fake GitHub
 .\.venv\Scripts\python tests\update_apply_test.py  # the real update helper on a copy of dist\EaselApp
 ```

@@ -34,6 +34,7 @@ from .document import Document, mask_to_path, new_image, rect_path
 from .icons import app_icon, icon
 from .updater import UpdateChecker, current_version, install_root, launch_app_update, launch_installer
 from .panels import BrushPresetButton, BrushSettings, ColorPanel, HistoryPanel, LayersPanel, PathsPanel
+from .properties import PropertiesPanel
 from . import brushes
 
 TOOLS = {
@@ -700,7 +701,18 @@ class MainWindow(QMainWindow):
         self.layers = LayersPanel()
         self.history = HistoryPanel()
         self.paths_panel = PathsPanel()
+        self.properties = PropertiesPanel({
+            "transform": self.act_transform, "sel_opaque": self.act_sel_opaque, "layer_style": self.act_layer_style,
+            "liquify": self.act_liquify, "dup_layer": self.act_dup_layer, "clip": self.act_clip,
+            "edit_text": self.act_edit_text, "rasterize_text": self.act_rasterize_text,
+            "edit_adjust": self.act_edit_adjust, "ungroup": self.act_ungroup,
+            "mask_edit": self.act_mask_edit, "mask_disable": self.act_mask_disable,
+            "mask_select": self.act_mask_select, "mask_apply": self.act_mask_apply,
+            "mask_delete": self.act_mask_delete, "mask_reveal": self.act_mask_reveal,
+            "image_size": self.act_image_size, "canvas_size": self.act_canvas_size, "trim": self.act_trim,
+            "crop_sel": self.act_crop_sel, "rot_ccw": self.act_rot_ccw, "rot_cw": self.act_rot_cw})
         self.side_tabs.addTab(self.layers, "Layers")
+        self.side_tabs.addTab(self.properties, "Properties")
         self.side_tabs.addTab(self.paths_panel, "Paths")
         self.side_tabs.addTab(self.history, "History")
         rl.addWidget(self.side_tabs, 1)
@@ -1317,6 +1329,7 @@ class MainWindow(QMainWindow):
         self.layers.set_document(d)
         self.paths_panel.set_document(d)
         self.history.set_document(d)
+        self.properties.set_document(d)
         if d is None:
             self.stack.setCurrentWidget(self.welcome)
             self._refresh_recent()
