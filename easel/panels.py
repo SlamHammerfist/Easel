@@ -763,6 +763,7 @@ class LayersPanel(QWidget):
             elif hasattr(win, name):
                 m.addAction(getattr(win, name))
         m.exec(self.list.viewport().mapToGlobal(pos))
+        m.deleteLater()
 
     def restyle(self):
         t = theme.current
@@ -1010,6 +1011,7 @@ class PathsPanel(QWidget):
             elif hasattr(win, name):
                 m.addAction(getattr(win, name))
         m.exec(self.list.viewport().mapToGlobal(pos))
+        m.deleteLater()
 
     def restyle(self):
         t = theme.current

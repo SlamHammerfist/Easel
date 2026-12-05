@@ -44,6 +44,7 @@ def _spin(lo, hi, val, suffix=""):
 class NewImageDialog(QDialog):
     def __init__(self, parent, w=1920, h=1080, clip_size=None):
         super().__init__(parent)
+        self.finished.connect(self.deleteLater)     # freed once closed
         self.setWindowTitle("New Image")
         form = QFormLayout()
         self.preset = QComboBox()
@@ -81,6 +82,7 @@ class NewImageDialog(QDialog):
 class ImageSizeDialog(QDialog):
     def __init__(self, parent, w, h, title="Image Size", resample=True):
         super().__init__(parent)
+        self.finished.connect(self.deleteLater)     # freed once closed
         self.setWindowTitle(title)
         self.ow, self.oh = w, h
         form = QFormLayout()
@@ -134,6 +136,7 @@ class ImageSizeDialog(QDialog):
 class CanvasSizeDialog(QDialog):
     def __init__(self, parent, w, h):
         super().__init__(parent)
+        self.finished.connect(self.deleteLater)     # freed once closed
         self.setWindowTitle("Canvas Size")
         form = QFormLayout()
         self.w = _spin(1, 30000, w, " px")
@@ -176,6 +179,7 @@ class StrokePathDialog(QDialog):
 
     def __init__(self, parent, tool="brush", size=20, simulate=False):
         super().__init__(parent)
+        self.finished.connect(self.deleteLater)     # freed once closed
         self.setWindowTitle("Stroke Path")
         form = QFormLayout()
         self.tool = QComboBox()
@@ -206,6 +210,7 @@ class NewGuideDialog(QDialog):
 
     def __init__(self, parent, w, h, orient="v"):
         super().__init__(parent)
+        self.finished.connect(self.deleteLater)     # freed once closed
         self.setWindowTitle("New Guide")
         self._size = (w, h)
         form = QFormLayout()
@@ -249,6 +254,7 @@ class AdjustDialog(QDialog):
         """params: [(key, label, lo, hi, default, decimals)], checks: [(key, label, default)];
         `values` starts the controls somewhere other than their defaults (Reset still goes to the defaults)."""
         super().__init__(parent)
+        self.finished.connect(self.deleteLater)     # freed once closed
         self.setWindowTitle(title)
         self.setMinimumWidth(380)
         self.controls = {}
@@ -326,6 +332,7 @@ class TransformDialog(QDialog):
 
     def __init__(self, parent, has_selection):
         super().__init__(parent)
+        self.finished.connect(self.deleteLater)     # freed once closed
         self.setWindowTitle("Transform " + ("Selection" if has_selection else "Layer"))
         form = QFormLayout()
         self.sx = QDoubleSpinBox()
@@ -369,6 +376,7 @@ class UpdateDialog(QDialog):
 
     def __init__(self, info, current, can_install=True, parent=None):
         super().__init__(parent)
+        self.finished.connect(self.deleteLater)     # freed once closed
         from PySide6.QtWidgets import QTextBrowser
         from . import theme
         self.setWindowTitle("Update available")
@@ -632,6 +640,7 @@ class CurvesDialog(QDialog):
 
     def __init__(self, parent, arr=None, mask=None, values=None):
         super().__init__(parent)
+        self.finished.connect(self.deleteLater)     # freed once closed
         self.setWindowTitle("Curves")
         lay = QVBoxLayout(self)
         top = QHBoxLayout()
@@ -796,6 +805,7 @@ class ColorRangeDialog(QDialog):
     def __init__(self, parent, arr, color):
         from .selecttools import COLOR_RANGES
         super().__init__(parent)
+        self.finished.connect(self.deleteLater)     # freed once closed
         self.setWindowTitle("Color Range")
         self.arr = arr
         h, w = arr.shape[:2]
@@ -883,6 +893,7 @@ class RecoveryDialog(QDialog):
 
     def __init__(self, parent, entries, crashed=True):
         super().__init__(parent)
+        self.finished.connect(self.deleteLater)     # freed once closed
         import time as _time
         import zipfile
         from PySide6.QtGui import QIcon, QImage, QPixmap
@@ -961,6 +972,7 @@ class ContentAwareFillDialog(QDialog):
 
     def __init__(self, parent, values=None, empty_layer=False):
         super().__init__(parent)
+        self.finished.connect(self.deleteLater)     # freed once closed
         self.setWindowTitle("Content-Aware Fill")
         v = dict(all_layers=False, whole=False, expand=2, new_layer=False)
         v.update(values or {})
@@ -1059,6 +1071,7 @@ class LayerStyleDialog(QDialog):
         from PySide6.QtWidgets import QListWidget, QListWidgetItem, QStackedWidget
         from . import fx as fxlib
         super().__init__(parent)
+        self.finished.connect(self.deleteLater)     # freed once closed
         self.setWindowTitle("Layer Style")
         self.fxlib = fxlib
         self.fx = fxlib.normalized(effects) if effects is not None else fxlib.default_effects()

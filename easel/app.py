@@ -1013,9 +1013,21 @@ class MainWindow(QMainWindow):
         self._opts_h = max(self._opts_h, bar.sizeHint().height())
         bar.setFixedHeight(self._opts_h)
 
+    @staticmethod
+    def _clear_bar(bar):
+        """Empty a tool bar, deleting the controls and separators it made (QToolBar.clear only hides them,
+        so rebuilding the options bar on every tool switch kept them all). Shared actions are only removed."""
+        for a in bar.actions():
+            w = bar.widgetForAction(a)
+            bar.removeAction(a)
+            if a.parent() is bar:
+                if w is not None:
+                    w.deleteLater()
+                a.deleteLater()
+
     def _fill_options(self):
         bar = self.opts_bar
-        bar.clear()
+        self._clear_bar(bar)
         o = self.opts
         tool = self.tool
         v = self.view
@@ -1819,6 +1831,7 @@ class MainWindow(QMainWindow):
             return self.save_as(doc)
         if not fileio.is_native(path) and len(doc.layers) > 1:
             box = QMessageBox(self)
+            box.setAttribute(Qt.WA_DeleteOnClose)
             box.setWindowTitle(APP_NAME)
             box.setIcon(QMessageBox.Question)
             ext = os.path.splitext(path)[1].upper().lstrip(".")
@@ -1989,6 +2002,7 @@ class MainWindow(QMainWindow):
             return False
         self.recovery.drop(v.doc.recovery_key)       # saved or discarded: nothing to recover
         self.tabs.removeTab(i)
+        v.doc.dispose()                               # otherwise the image and its history are never freed
         v.deleteLater()
         if self.tabs.count() == 0:
             self._doc_switched()
@@ -3252,6 +3266,7 @@ class MainWindow(QMainWindow):
         html = "<table cellspacing=6>" + "".join(
             f"<tr><td valign=top><b>{a}</b></td><td>{b}</td></tr>" for a, b in rows) + "</table>"
         box = QMessageBox(self)
+        box.setAttribute(Qt.WA_DeleteOnClose)
         box.setWindowTitle("Keyboard Shortcuts")
         box.setTextFormat(Qt.RichText)
         box.setText(html)

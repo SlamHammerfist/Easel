@@ -186,7 +186,8 @@ def from_json(text, source):
         fl = []
         for f in filters:
             if f.get("kind") in adjlib.ADJUSTMENTS or f.get("kind") in adjlib.INSTANT:
-                fl.append({"kind": f["kind"], "params": f.get("params") or {}, "on": bool(f.get("on", True))})
+                fl.append({"kind": f["kind"], "params": adjlib.clean_params(f["kind"], f.get("params")),
+                           "on": bool(f.get("on", True))})
         if source is None or source.isNull() or not clean:
             return None
         return {"source": source.convertToFormat(LAYER_FORMAT), "ops": clean, "filters": fl}

@@ -14,6 +14,7 @@ Only the standard library is used, and nothing is imported from the folder being
 import argparse
 import ctypes
 import hashlib
+import io
 import os
 import shutil
 import subprocess
@@ -61,18 +62,30 @@ def sha256_file(path):
 
 
 def apply(zip_path, expected_sha, root, version):
-    """Verify the package and swap root\\app for its contents. Rolls back on any failure."""
-    if sha256_file(zip_path) != expected_sha.lower():
+    """Verify the package and swap root\\app for its contents. Rolls back on any failure.
+
+    The package is read into memory once, and that same copy is both checked and unpacked: it sits in the
+    user's temp folder, so if it were opened again after the check, another program could swap it in
+    between (and this step may be running with admin rights)."""
+    with open(zip_path, "rb") as f:
+        data = f.read()
+    if hashlib.sha256(data).hexdigest() != expected_sha.lower():
         raise RuntimeError("The update package failed its integrity check, so nothing was changed.")
     app, new, old = (os.path.join(root, n) for n in ("app", "app.new", "app.old"))
     for leftover in (new, old):
         shutil.rmtree(leftover, ignore_errors=True)
-    with zipfile.ZipFile(zip_path) as z:
+    base = os.path.abspath(new)
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
         for info in z.infolist():
             name = info.filename.replace("\\", "/")
-            if not name.startswith("app/") or ".." in name.split("/") or name.endswith("/"):
+            if not name.startswith("app/") or name.endswith("/"):
                 continue
-            dest = os.path.join(new, *name[len("app/"):].split("/"))
+            parts = name[len("app/"):].split("/")
+            if any(p in ("", ".", "..") or ":" in p for p in parts):
+                continue                         # nothing may land outside the new app folder
+            dest = os.path.join(new, *parts)
+            if os.path.commonpath([os.path.abspath(dest), base]) != base:
+                continue
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             with z.open(info) as src, open(dest, "wb") as out:
                 shutil.copyfileobj(src, out)
@@ -98,7 +111,7 @@ def apply(zip_path, expected_sha, root, version):
 
 
 def record_version(root, version):
-    """Show the new version under Settings > Apps."""
+    """Show the new version under Settings > Apps, if `root` is the installation Windows has on record."""
     try:
         import winreg
     except ImportError:
@@ -107,7 +120,15 @@ def record_version(root, version):
     hive = winreg.HKEY_LOCAL_MACHINE if any(p and os.path.normcase(root).startswith(p) for p in pf) \
         else winreg.HKEY_CURRENT_USER
     try:
-        with winreg.OpenKey(hive, APP_ID_KEY, 0, winreg.KEY_SET_VALUE | winreg.KEY_WOW64_64KEY) as k:
+        with winreg.OpenKey(hive, APP_ID_KEY, 0, winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE |
+                            winreg.KEY_WOW64_64KEY) as k:
+            # only the entry for this installation (a test copy elsewhere mustn't relabel the real one)
+            try:
+                where = winreg.QueryValueEx(k, "InstallLocation")[0]
+            except OSError:
+                where = ""
+            if os.path.normcase(os.path.normpath(where or "")) != os.path.normcase(os.path.normpath(root)):
+                return
             winreg.SetValueEx(k, "DisplayVersion", 0, winreg.REG_SZ, version)
             winreg.SetValueEx(k, "DisplayName", 0, winreg.REG_SZ, "Easel")
     except OSError:

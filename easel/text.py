@@ -8,6 +8,8 @@ A text layer keeps its text settings in `Layer.text`, a dict:
 Its pixels are always redrawn from these, so the text stays sharp and editable while it's moved, resized
 or rotated. Painting, filters and other pixel edits turn it into an ordinary pixel layer.
 """
+import math
+
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QTransform
 
@@ -158,8 +160,14 @@ def from_json(d):
     info = default_info()
     for k in info:
         if k in d and k != "matrix":
-            info[k] = type(info[k])(d[k]) if not isinstance(info[k], str) else str(d[k])
+            try:
+                info[k] = type(info[k])(d[k]) if not isinstance(info[k], str) else str(d[k])
+            except (TypeError, ValueError, OverflowError):
+                pass                                   # unreadable: keep the default
+    info["size"] = min(2000, max(1, info["size"]))     # the Size box's range
     m = d.get("matrix")
     if isinstance(m, list) and len(m) == 9:
-        info["matrix"] = QTransform(*[float(x) for x in m])
+        vals = [float(x) for x in m]
+        if all(math.isfinite(v) for v in vals):
+            info["matrix"] = QTransform(*vals)
     return info

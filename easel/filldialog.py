@@ -62,6 +62,7 @@ class FillDialog(QDialog):
 
     def __init__(self, parent, fill, store=None, fg="#000000", bg="#ffffff", patterns=None):
         super().__init__(parent)
+        self.finished.connect(self.deleteLater)     # freed once closed
         self.kind = fill["kind"]
         self.fg, self.bg = fg, bg
         p = F.copy_fill(fill)["params"]

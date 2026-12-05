@@ -252,6 +252,7 @@ class GradientEditor(QDialog):
 
     def __init__(self, parent, g, store, fg="#000000", bg="#ffffff"):
         super().__init__(parent)
+        self.finished.connect(self.deleteLater)     # freed once closed
         self.setWindowTitle("Gradient Editor")
         self._updating = False
         self.store = store
@@ -380,7 +381,9 @@ class GradientEditor(QDialog):
             self.delete_preset(i)
 
     def exec_menu(self, m, at):
-        return m.exec(at)
+        a = m.exec(at)
+        m.deleteLater()        # the chosen action is only compared, not used, after this
+        return a
 
     def rename_preset(self, i):
         old = self.store.all()[i]["name"]
@@ -535,6 +538,7 @@ class GradientMapDialog(QDialog):
 
     def __init__(self, parent, store, values=None, fg="#000000", bg="#ffffff"):
         super().__init__(parent)
+        self.finished.connect(self.deleteLater)     # freed once closed
         self.setWindowTitle("Gradient Map")
         values = values or {}
         g = values.get("gradient") or G.builtin("Black to White")

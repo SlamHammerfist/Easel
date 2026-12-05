@@ -1547,7 +1547,7 @@ class CanvasView(QAbstractScrollArea):
                     self._stroke_to(q, pressure=pr)
             d, self.drag = self.drag, None
             label = {"brush": "Stroke Path", "pencil": "Stroke Path", "eraser": "Erase Along Path"}[tool]
-            self._commit(label, d["img"] if d else None)
+            self._commit(label, d["img"] if d else None, d.get("bounds") if d else None)
         finally:
             self.tool, o.size, o.pressure_size = saved
             self._last_stroke_end = None
@@ -2027,7 +2027,7 @@ class CanvasView(QAbstractScrollArea):
             if self.tool == "heal" and "retouch" not in d:
                 self._finish_heal(d)
             else:
-                self._commit(d["label"], d["img"])
+                self._commit(d["label"], d["img"], d.get("bounds"))
         elif kind == "select":
             self._finish_select(d)
         elif kind == "quick":
@@ -2067,13 +2067,14 @@ class CanvasView(QAbstractScrollArea):
         self.comp = self.doc.composite()
         self.viewport().update()
 
-    def _commit(self, label, img):
+    def _commit(self, label, img, rect=None):
+        """`rect`: the only part that changed (a brush stroke's area), so only that is drawn again."""
         if img is None:
             self._cancel_preview()
             return
         self.doc.checkpoint(label)
         self.override = None
-        self.doc.set_layer_image(img)
+        self.doc.set_layer_image(img, rect)
 
     def _set_preview(self, img, rect=None):
         self.override = {self.doc.active: img}

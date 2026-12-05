@@ -453,6 +453,7 @@ class Sidebar(QWidget):
     def exec_menu(self, m, pos):
         """Show a menu (tests replace this to read it without waiting for a click)."""
         m.exec(pos)
+        m.deleteLater()
 
     def _row_actions(self, m, row):
         r = self.rows.index(row)

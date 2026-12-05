@@ -34,6 +34,8 @@ DEFAULTS = {
     "pattern_overlay": {"on": False, "opacity": 1.0, "scale": 100.0, "spec": patlib.default_spec("#303030", "#ffffff")},
 }
 MAX_SIZE = 250
+LIMITS = {"opacity": (0.0, 1.0), "angle": (-360, 360), "distance": (0, MAX_SIZE), "size": (0, MAX_SIZE),
+          "spread": (0, 100), "scale": (10.0, 1000.0)}
 
 
 def default_effects():
@@ -46,12 +48,22 @@ def normalized(fx):
         return None
     out = default_effects()
     for k in EFFECTS:
-        for key, val in (fx.get(k) or {}).items():
+        e = fx.get(k) if isinstance(fx.get(k), dict) else {}
+        for key, val in e.items():
             if key == "spec":
                 out[k][key] = patlib.clean_spec(val)
             elif key in out[k]:
-                out[k][key] = type(out[k][key])(val) if not isinstance(out[k][key], bool) else bool(val)
-        out["pattern_overlay"]["scale"] = min(1000.0, max(10.0, out["pattern_overlay"]["scale"]))
+                d = out[k][key]
+                try:
+                    v = bool(val) if isinstance(d, bool) else type(d)(val)
+                except (TypeError, ValueError, OverflowError):
+                    continue                     # unreadable: keep the default
+                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                    if not math.isfinite(v):
+                        continue
+                    lo, hi = LIMITS.get(key, (-1e6, 1e6))
+                    v = type(d)(min(hi, max(lo, v)))   # a huge size would take ages (or all the memory)
+                out[k][key] = v
     return out
 
 

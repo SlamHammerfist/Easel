@@ -235,6 +235,7 @@ class PatternFillDialog(QDialog):
 
     def __init__(self, parent, store, values=None, fg="#000000", bg="#ffffff"):
         super().__init__(parent)
+        self.finished.connect(self.deleteLater)     # freed once closed
         self.setWindowTitle("Fill with Pattern")
         v = values or {}
         spec = P.clean_spec(v.get("spec") or P.default_spec(fg, bg))

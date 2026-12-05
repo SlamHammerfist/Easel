@@ -3,6 +3,7 @@ Krita and MyPaint also read and write."""
 import json
 import os
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 import xml.etree.ElementTree as ET
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, Qt
@@ -18,6 +19,11 @@ from . import text as textlib
 from .imageops import LAYER_FORMAT
 
 NATIVE_EXT = ".ora"
+MAX_SIDE = 30000             # the biggest image Easel makes (New Image, Image Size, Canvas Size)
+MAX_PART = 2 << 30           # a part of an .ora bigger than this unpacked isn't read (a "zip bomb")
+# Qt won't decode an image over 256 MB unless told otherwise, so a big image (about 8000 x 8000 and up)
+# Easel saved itself wouldn't open again. Allow up to the biggest image Easel makes.
+QImageReader.setAllocationLimit(MAX_SIDE * MAX_SIDE * 4 // (1 << 20) + 64)
 FLAT_SAVE = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG", ".bmp": "BMP", ".webp": "WEBP",
              ".tif": "TIFF", ".tiff": "TIFF", ".gif": "GIF", ".ico": "ICO"}
 LOSSY = {"JPEG", "WEBP"}
@@ -39,9 +45,17 @@ def is_native(path):
     return os.path.splitext(path)[1].lower() == NATIVE_EXT
 
 
+def _check_size(w, h):
+    if not (1 <= w <= MAX_SIDE and 1 <= h <= MAX_SIDE):
+        raise IOError(f"It's {w} × {h} pixels; Easel opens images up to {MAX_SIDE} × {MAX_SIDE}.")
+
+
 def read_image(path):
     reader = QImageReader(path)
     reader.setAutoTransform(True)   # honour EXIF orientation
+    size = reader.size()
+    if size.isValid():
+        _check_size(size.width(), size.height())
     img = reader.read()
     if img.isNull():
         raise IOError(reader.errorString() or "Unsupported or damaged image")
@@ -84,6 +98,21 @@ CLIP_ATTR = f"{{{EASEL_NS}}}clip"     # clipping mask (other programs show the l
 GUIDES_ATTR = f"{{{EASEL_NS}}}guides"  # guide lines as JSON [["h", y], ["v", x], ...] on <image>
 PATHS_ATTR = f"{{{EASEL_NS}}}paths"    # vector paths (Pen tool) as JSON, see paths.py, on <image>
 
+def _workers():
+    return max(1, min(8, (os.cpu_count() or 2)))
+
+
+def _decode(data):
+    """A picture from a file's bytes (a null QImage if it can't be read). Through QImageReader, which lets
+    other threads run while it decodes, so the layers of an .ora are read side by side."""
+    buf = QBuffer()
+    buf.setData(QByteArray(data))
+    buf.open(QIODevice.ReadOnly)
+    img = QImageReader(buf).read()
+    buf.close()
+    return img
+
+
 def _png_bytes(img):
     ba = QByteArray()
     buf = QBuffer(ba)
@@ -104,6 +133,7 @@ def save_ora(doc, path):
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr(zipfile.ZipInfo("mimetype"), "image/openraster", compress_type=zipfile.ZIP_STORED)
         parents = {None: stack}       # group uid -> its <stack>
+        pngs = []                     # (name in the file, picture): compressed together at the end
         for i, l in enumerate(reversed(doc.layers)):  # ORA lists the top layer first
             stack = parents.get(l.parent, parents[None])
             if l.is_group:
@@ -118,7 +148,7 @@ def save_ora(doc, path):
                 parents[l.uid] = ET.SubElement(stack, "stack", attrs)
                 continue
             src = f"data/layer{i}.png"
-            z.writestr(src, _png_bytes(l.image), compress_type=zipfile.ZIP_STORED)
+            pngs.append((src, l.image))
             attrs = {"name": l.name, "src": src, "x": "0", "y": "0", "opacity": f"{l.opacity:.3f}",
                      "visibility": "visible" if l.visible else "hidden",
                      "composite-op": BLEND_ORA.get(l.blend, "svg:src-over")}
@@ -126,8 +156,7 @@ def save_ora(doc, path):
                 attrs["alpha-preserve"] = "true"
             if l.mask is not None:
                 msrc = f"data/mask{i}.png"
-                z.writestr(msrc, _png_bytes(l.mask.convertToFormat(QImage.Format_Grayscale8)),
-                           compress_type=zipfile.ZIP_STORED)
+                pngs.append((msrc, l.mask.convertToFormat(QImage.Format_Grayscale8)))
                 attrs[MASK_ATTR] = msrc
                 attrs[MASK_ON_ATTR] = "true" if l.mask_enabled else "false"
             if l.text is not None:
@@ -140,7 +169,7 @@ def save_ora(doc, path):
                 attrs[FILL_ATTR] = filllib.to_json(l.fill)
             if l.smart is not None:
                 ssrc = f"data/smart{i}.png"
-                z.writestr(ssrc, _png_bytes(l.smart["source"]), compress_type=zipfile.ZIP_STORED)
+                pngs.append((ssrc, l.smart["source"]))
                 attrs[SMART_ATTR] = smartlib.to_json(l.smart)
                 attrs[SMART_SRC_ATTR] = ssrc
             if l.clip:
@@ -148,18 +177,48 @@ def save_ora(doc, path):
             ET.SubElement(stack, "layer", attrs)
         z.writestr("stack.xml", ET.tostring(root, encoding="utf-8", xml_declaration=True))
         merged = doc.flattened()
-        z.writestr("mergedimage.png", _png_bytes(merged), compress_type=zipfile.ZIP_STORED)
-        thumb = merged.scaled(256, 256, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-        z.writestr("Thumbnails/thumbnail.png", _png_bytes(thumb), compress_type=zipfile.ZIP_STORED)
+        pngs.append(("mergedimage.png", merged))
+        pngs.append(("Thumbnails/thumbnail.png", merged.scaled(256, 256, Qt.KeepAspectRatio, Qt.SmoothTransformation)))
+        with ThreadPoolExecutor(_workers()) as ex:
+            for (name, _), data in zip(pngs, ex.map(lambda job: _png_bytes(job[1]), pngs)):
+                z.writestr(name, data, compress_type=zipfile.ZIP_STORED)
     os.replace(tmp, path)
 
 
 def load_ora(path):
     with zipfile.ZipFile(path) as z:
-        root = ET.fromstring(z.read("stack.xml"))
-        w, h = int(root.get("w")), int(root.get("h"))
+        parts = {i.filename: i for i in z.infolist()}
+
+        def read(name):
+            """A part of the file, or None if it isn't there. Refuses parts too big to be real."""
+            info = parts.get(name) if name else None
+            if info is None:
+                return None
+            if info.file_size > MAX_PART:
+                raise IOError(f"Part of the file ({name}) is too big to be real; the file may be damaged.")
+            return z.read(info)
+
+        stack_xml = read("stack.xml")
+        if stack_xml is None:
+            raise IOError("It isn't an OpenRaster image (it has no stack.xml).")
+        root = ET.fromstring(stack_xml)
+        try:
+            w, h = int(float(root.get("w"))), int(float(root.get("h")))
+        except (TypeError, ValueError, OverflowError):
+            raise IOError("Its size is missing or unreadable; the file may be damaged.") from None
+        _check_size(w, h)
         doc = Document(w, h, None)
         layers = []
+        names = {el.get(a) for el in root.iter() for a in ("src", MASK_ATTR, SMART_SRC_ATTR) if el.get(a)}
+        blobs = {n: read(n) for n in names}
+        blobs = {n: b for n, b in blobs.items() if b}
+        with ThreadPoolExecutor(_workers()) as ex:
+            pictures = dict(zip(blobs, ex.map(_decode, blobs.values())))
+
+        def picture(name):
+            """(decoded picture or a null one, whether the file had data for it)"""
+            p = pictures.get(name)
+            return (p if p is not None else QImage()), name in blobs
 
         def walk(stack, parent=None):
             for el in stack:               # top first
@@ -179,9 +238,11 @@ def load_ora(path):
                     walk(el, g.uid)
                 elif el.tag == "layer":
                     src = el.get("src")
-                    img = QImage()
-                    if src and src in z.namelist():
-                        img.loadFromData(z.read(src))
+                    img, had = picture(src)
+                    if had:
+                        if img.isNull():        # not silently blank: saving over it would lose the layer
+                            raise IOError(f"The layer “{el.get('name') or src}” couldn't be read; "
+                                          "the file may be damaged.")
                     canvas = new_image(w, h)
                     if not img.isNull():
                         p = QPainter(canvas)
@@ -192,9 +253,8 @@ def load_ora(path):
                                   el.get("alpha-preserve") == "true", parent=parent)
                     layer.clip = el.get(CLIP_ATTR) == "true"
                     msrc = el.get(MASK_ATTR)
-                    if msrc and msrc in z.namelist():
-                        m = QImage()
-                        m.loadFromData(z.read(msrc))
+                    m, had = picture(msrc)
+                    if had:
                         if not m.isNull():
                             mask = new_mask(w, h)
                             p = QPainter(mask)
@@ -227,11 +287,7 @@ def load_ora(path):
                             layer.edit_mask = True
                     sj, ssrc = el.get(SMART_ATTR), el.get(SMART_SRC_ATTR)
                     if sj and ssrc and layer.adjust is None:
-                        src_img = QImage()
-                        try:
-                            src_img.loadFromData(z.read(ssrc))
-                        except KeyError:
-                            pass
+                        src_img, _ = picture(ssrc)
                         layer.smart = smartlib.from_json(sj, src_img)     # None if unreadable: it stays as pixels
                         if layer.smart is not None:
                             layer.text = None

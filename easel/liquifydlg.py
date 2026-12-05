@@ -214,6 +214,7 @@ class LiquifyDialog(QDialog):
 
     def __init__(self, parent, arr, settings=None, selection=None):
         super().__init__(parent)
+        self.finished.connect(self.deleteLater)     # freed once closed
         self.setWindowTitle("Liquify")
         self.settings = settings
         self.engine = Liquify(arr)

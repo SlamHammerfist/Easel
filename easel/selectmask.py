@@ -170,6 +170,7 @@ class SelectMaskDialog(QDialog):
 
     def __init__(self, parent, rgba, sel, settings=None, all_layers=None, can_layer=True):
         super().__init__(parent)
+        self.finished.connect(self.deleteLater)     # freed once closed
         self.setWindowTitle("Select and Mask")
         self.settings = settings
         self.layer_rgba = rgba

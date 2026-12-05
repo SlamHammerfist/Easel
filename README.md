@@ -310,4 +310,5 @@ existing installs take the full installer instead.
 .\.venv\Scripts\python tests\cursor_test.py        # the brush-sized pointer
 .\.venv\Scripts\python tests\updater_test.py       # update checks and downloads, against a local fake GitHub
 .\.venv\Scripts\python tests\update_apply_test.py  # the real update helper on a copy of dist\EaselApp
+.\.venv\Scripts\python tests\hardening_test.py     # memory freed, undo memory budget, damaged/hostile files, safe updates
 ```

@@ -482,6 +482,25 @@ def connected_mask(sim, x, y):
     return out
 
 
+def diff_rect(a, b):
+    """(x, y, w, h) of where two same-size images differ (None: nowhere). Compares the stored pixels
+    directly, without converting them. Images of different sizes or formats differ everywhere."""
+    w, h = a.width(), a.height()
+    if (b.width(), b.height()) != (w, h) or a.format() != b.format() or a.bytesPerLine() != b.bytesPerLine():
+        return 0, 0, max(w, b.width()), max(h, b.height())
+    if a.cacheKey() == b.cacheKey() or w == 0 or h == 0:
+        return None
+    n = a.bytesPerLine() * h
+    pa = np.frombuffer(a.constBits(), np.uint8, count=n).reshape(h, -1)
+    pb = np.frombuffer(b.constBits(), np.uint8, count=n).reshape(h, -1)
+    r = bbox(pa != pb)
+    if r is None:
+        return None
+    px = max(1, a.depth() // 8)                 # bytes per pixel: columns of bytes -> pixels
+    x0, x1 = r[0] // px, (r[0] + r[2] - 1) // px
+    return x0, r[1], x1 - x0 + 1, r[3]
+
+
 def bbox(mask):
     """(x, y, w, h) of the True / non-zero pixels, or None."""
     ys = np.flatnonzero(mask.any(axis=1))

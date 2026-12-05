@@ -34,6 +34,40 @@ BLEND_ORA = {k: o for k, _, _, o in BLEND_MODES}
 ORA_BLEND = {o: k for k, _, _, o in BLEND_MODES}
 
 HISTORY_LIMIT = 60
+
+
+def _history_budget():
+    """How much memory one image's undo history may hold beyond the image itself: a quarter of the
+    computer's memory, between 512 MB and 4 GB. (Sixty steps of a filter on a big photo would otherwise
+    keep sixty full copies.)"""
+    total = 8 << 30
+    try:
+        import ctypes
+
+        class MemoryStatus(ctypes.Structure):
+            _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                        ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                        ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                        ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+        m = MemoryStatus()
+        m.dwLength = ctypes.sizeof(m)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
+            total = m.ullTotalPhys
+    except (AttributeError, OSError):
+        pass
+    return max(512 << 20, min(4 << 30, total // 4))
+
+
+HISTORY_BYTES = _history_budget()
+
+
+def _images(layers):
+    """(cacheKey, bytes) of every picture the layers hold. Copies that share their pixels share a key."""
+    for l in layers:
+        for img in (l.image, l.mask, l.smart["source"] if l.smart is not None else None):
+            if img is not None:
+                yield img.cacheKey(), img.sizeInBytes()
 PASS = "pass"         # a group's default blend: its layers blend straight into what's below, as if ungrouped
 PASS_AS = {PASS: "normal"}   # a pass-through group that has to be drawn on its own blends normally
 _uids = itertools.count(1)
@@ -291,8 +325,32 @@ class Document(QObject):
                 "guides": list(self.guides), "paths": pathlib.copy_paths(self.paths), "active_path": self.active_path,
                 "soft": self._mask_cache if getattr(self, "_soft_selection", False) else None}
 
+    @staticmethod
+    def _changed_area(old, new):
+        """The part of the image that looks different going from layers `old` to `new`: the area whose
+        pixels differ when that's all that changed (a brush stroke, a filter on a selection), or a null
+        QRect (everything) when anything else did (layers added, hidden, restyled...)."""
+        from .imageops import diff_rect
+        if len(old) != len(new):
+            return QRect()
+        area = QRect()
+        for a, b in zip(old, new):
+            ka, kb = a.state_key(), b.state_key()
+            if ka[:4] + ka[6:] != kb[:4] + kb[6:]:
+                return QRect()
+            for x, y in ((a.image, b.image), (a.mask, b.mask)):
+                if x is None or y is None:
+                    if x is not y:
+                        return QRect()
+                    continue
+                r = diff_rect(x, y)
+                if r is not None:
+                    area = area.united(QRect(*r))
+        return area if not area.isNull() else QRect(0, 0, 1, 1)
+
     def _restore(self, s):
         resized = (s["w"], s["h"]) != (self.width, self.height)
+        old = self.layers
         self.width, self.height = s["w"], s["h"]
         self.layers = [l.copy() for l in s["layers"]]
         self.active = min(s["active"], len(self.layers) - 1)
@@ -309,15 +367,48 @@ class Document(QObject):
             self.size_changed.emit()
         self.layers_changed.emit()
         self.selection_changed.emit()
-        self.changed.emit(QRect())
+        # with an adjustment layer above, redrawing the whole of a big image takes a good part of a second
+        self.changed.emit(QRect() if resized else self._changed_area(old, self.layers))
+
+    SIGNALS = ("changed", "notice", "layers_changed", "selection_changed", "history_changed", "size_changed",
+               "dirty_changed", "guides_changed", "paths_changed")
+
+    def dispose(self):
+        """The image's tab was closed. Its signals are connected to functions that hold its view (and the view
+        holds it): a loop that runs through Qt, so Python's garbage collector can't see it and nothing would ever
+        be freed. Cut those connections and drop the undo history, so its memory comes back."""
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)       # "nothing to disconnect"
+            for name in self.SIGNALS:
+                try:
+                    getattr(self, name).disconnect()
+                except (RuntimeError, TypeError):
+                    pass
+        self.undo_stack.clear()
+        self.redo_stack.clear()
+        self._mask_cache = None
+
+    def history_bytes(self):
+        """Memory the undo and redo steps hold that the image itself doesn't (pixels they share with it, or
+        with each other, count once or not at all)."""
+        live = {k for k, _ in _images(self.layers)}
+        held = {}
+        for _, s in itertools.chain(self.undo_stack, self.redo_stack):
+            for k, n in _images(s["layers"]):
+                if k not in live:
+                    held[k] = n
+        return sum(held.values())
 
     def checkpoint(self, label):
-        """Call *before* changing the document: records the current state as an undo step."""
+        """Call *before* changing the document: records the current state as an undo step. The oldest steps
+        are forgotten past HISTORY_LIMIT steps, or when the history holds more than HISTORY_BYTES."""
         self.undo_stack.append((label, self._state()))
-        if len(self.undo_stack) > HISTORY_LIMIT:
+        self.redo_stack.clear()
+        while len(self.undo_stack) > HISTORY_LIMIT or (len(self.undo_stack) > 1 and
+                                                       self.history_bytes() > HISTORY_BYTES):
             self.undo_stack.pop(0)
             self.save_point -= 1
-        self.redo_stack.clear()
         self.set_dirty(True)
         self.history_changed.emit()
 

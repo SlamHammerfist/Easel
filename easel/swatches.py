@@ -415,6 +415,7 @@ class SwatchesPanel(QWidget):
     def exec_menu(self, m, pos):
         """Show a menu (tests replace this to read it without waiting for a click)."""
         m.exec(pos)
+        m.deleteLater()
 
     def _set_actions(self, m):
         m.addAction("New Set…", self.new_set)

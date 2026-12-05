@@ -7,6 +7,7 @@ on its own.
 """
 import copy
 import json
+import math
 
 from . import imageops as ops
 from . import gradients as gradlib
@@ -110,6 +111,54 @@ def apply(adj, arr):
     return ADJUSTMENTS[kind][1](arr, **params)
 
 
+def _num(v, lo, hi, default, decimals):
+    try:
+        v = float(v)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(v):
+        return default
+    v = min(hi, max(lo, v))
+    return int(round(v)) if decimals == 0 else v
+
+
+def _curve(pts):
+    """A curve's points from a file: up to 64 (in, out) pairs within 0..255, or None (unchanged)."""
+    if not pts:
+        return None
+    try:
+        out = [[min(255, max(0, int(round(float(a))))), min(255, max(0, int(round(float(b)))))]
+               for a, b in list(pts)[:64]]
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return out if len(out) >= 2 else None
+
+
+def clean_params(kind, params):
+    """Settings read from a file, checked: unknown ones dropped, missing or unreadable ones given their
+    defaults, and numbers kept within their sliders' range (a blur radius of a billion would take hours,
+    or run out of memory, every time the image is drawn)."""
+    out = default_params(kind)
+    p = params if isinstance(params, dict) else {}
+    if kind == "curves":
+        return {ch: _curve(p.get(ch)) for ch in out}
+    if kind == "gradient_map":
+        try:
+            g = gradlib.normalise(p.get("gradient")) if p.get("gradient") else out["gradient"]
+        except (ValueError, TypeError, KeyError, AttributeError):
+            g = out["gradient"]
+        return {"gradient": g, "reverse": bool(p.get("reverse", False))}
+    if kind in ADJUSTMENTS:
+        _, _, specs, checks = ADJUSTMENTS[kind]
+        for key, _, lo, hi, default, decimals in specs:
+            if key in p:
+                out[key] = _num(p[key], lo, hi, default, decimals)
+        for key, _, default in checks:
+            if key in p:
+                out[key] = bool(p[key])
+    return out
+
+
 def to_json(adj):
     return json.dumps(adj, sort_keys=True)
 
@@ -120,8 +169,4 @@ def from_json(s):
     kind = d.get("kind")
     if kind not in LAYER_KINDS:
         return None
-    params = default_params(kind)
-    for k, v in (d.get("params") or {}).items():
-        if k in params:
-            params[k] = v
-    return {"kind": kind, "params": params}
+    return {"kind": kind, "params": clean_params(kind, d.get("params"))}

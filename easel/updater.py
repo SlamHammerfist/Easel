@@ -26,6 +26,25 @@ from PySide6.QtCore import QObject, Signal
 from . import APP_VERSION, UPDATE_REPO
 
 USER_AGENT = f"Easel-Updater/{APP_VERSION}"
+MAX_JSON = 4 << 20             # release details and update.json are a few KB
+MAX_DOWNLOAD = 1 << 30         # the installer is about 40 MB; refuse to fill the disk
+
+
+def _allowed(url):
+    """Updates only come over HTTPS (plain HTTP only to this computer, for tests)."""
+    from urllib.parse import urlsplit
+    u = urlsplit(url or "")
+    return u.scheme == "https" or (u.scheme == "http" and (u.hostname or "") in ("127.0.0.1", "localhost", "::1"))
+
+
+class _SafeRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _allowed(newurl):
+            raise urllib.error.URLError("the update server redirected to an address that isn't secure")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_opener = urllib.request.build_opener(_SafeRedirects)
 
 
 def api_url():
@@ -86,8 +105,17 @@ class UpdateInfo:
 
 
 def _get(url, timeout=15):
+    if not _allowed(url):
+        raise ValueError("Updates are only downloaded over a secure (HTTPS) connection.")
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"})
-    return urllib.request.urlopen(req, timeout=timeout)
+    return _opener.open(req, timeout=timeout)
+
+
+def _read_json(r):
+    data = r.read(MAX_JSON + 1)
+    if len(data) > MAX_JSON:
+        raise ValueError("The update server sent an unexpectedly large reply.")
+    return json.loads(data.decode("utf-8"))
 
 
 def quick_url():
@@ -106,13 +134,13 @@ def latest_version_quick():
     if not url:
         return None
     with _get(url) as r:
-        return (json.loads(r.read().decode("utf-8")).get("version") or "").strip() or None
+        return (_read_json(r).get("version") or "").strip() or None
 
 
 def fetch_latest(url=None):
     """Return UpdateInfo for the latest published release (raises on network/format errors)."""
     with _get(url or api_url()) as r:
-        data = json.loads(r.read().decode("utf-8"))
+        data = _read_json(r)
     tag = data.get("tag_name") or ""
     assets = data.get("assets") or []
     exe = next((a for a in assets if re.fullmatch(r"Easel-Setup-.*\.exe", a.get("name", ""))), None)
@@ -144,7 +172,7 @@ def sha256_file(path):
 
 def fetch_checksum(url):
     with _get(url) as r:
-        text = r.read().decode("utf-8", "replace")
+        text = r.read(4096).decode("utf-8", "replace")
     m = re.search(r"\b([0-9a-fA-F]{64})\b", text)
     if not m:
         raise ValueError("The published checksum file is not in the expected format.")
@@ -157,7 +185,8 @@ def download(url, dest, progress=None, cancelled=lambda: False):
     with _get(url, timeout=30) as r, open(tmp, "wb") as f:
         total = int(r.headers.get("Content-Length") or 0)
         done = 0
-        while True:
+        too_big = total > MAX_DOWNLOAD
+        while not too_big:
             if cancelled():
                 break
             chunk = r.read(256 * 1024)
@@ -165,8 +194,12 @@ def download(url, dest, progress=None, cancelled=lambda: False):
                 break
             f.write(chunk)
             done += len(chunk)
+            too_big = done > MAX_DOWNLOAD
             if progress:
                 progress(done, total)
+    if too_big:
+        os.remove(tmp)
+        raise RuntimeError("The download is far bigger than an Easel update, so it was stopped.")
     if cancelled():
         os.remove(tmp)
         return False
@@ -293,7 +326,7 @@ class UpdateChecker(QObject):
         if not (info.manifest_url and info.zip_url):
             return None
         with _get(info.manifest_url) as r:
-            m = json.loads(r.read().decode("utf-8"))
+            m = _read_json(r)
         if m.get("runtime") != local_runtime_id() or not re.fullmatch(r"[0-9a-fA-F]{64}", m.get("sha256", "")):
             return None
         return info.zip_url, m["sha256"].lower()
