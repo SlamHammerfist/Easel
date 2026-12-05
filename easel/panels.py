@@ -256,6 +256,17 @@ class LayerDelegate(QStyledItemDelegate):
                 p.setPen(QPen(QColor(t["thumb_frame"]), 1))
                 p.setBrush(Qt.NoBrush)
                 p.drawRect(tr)
+            if not is_mask and layer.smart is not None:
+                # a smart object's badge: a little page with its corner folded
+                badge = QRectF(tr.right() - 15, tr.bottom() - 15, 14, 14)
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(t["accent"]))
+                p.drawRoundedRect(badge, 3, 3)
+                page = badge.adjusted(3.5, 2.5, -3.5, -2.5)
+                p.setPen(QPen(QColor(t["accent_text"]), 1.2))
+                p.setBrush(Qt.NoBrush)
+                p.drawRect(page)
+                p.drawLine(page.topLeft() + QPointF(0, 3), page.topRight() + QPointF(0, 3))
             if not is_mask and layer.text is not None:
                 badge = QRectF(tr.right() - 15, tr.bottom() - 15, 14, 14)
                 p.setPen(Qt.NoPen)
@@ -289,6 +300,9 @@ class LayerDelegate(QStyledItemDelegate):
             details.append("adjustment")
         if layer.fill is not None:
             details.append("fill")
+        if layer.smart is not None:
+            n = len(layer.smart["filters"])
+            details.append("smart object" + (f" · {n} filter{'s' if n != 1 else ''}" if n else ""))
         if layer.blend != "normal":
             details.append(dict((k, l) for k, l, _, _ in BLEND_MODES)[layer.blend])
         if layer.opacity < 0.999:
@@ -730,7 +744,8 @@ class LayersPanel(QWidget):
         for name in ("act_new_layer", "act_dup_layer", "act_rename_layer", "act_delete_layer", None,
                      "act_new_group", "act_group", "act_ungroup", "act_clip", None,
                      "act_merge_down", "act_merge_visible", "act_flatten", None, "act_layer_from_sel",
-                     "act_lock_layer", None, "act_edit_text", "act_rasterize_text", "act_edit_fill",
+                     "act_lock_layer", None, "act_to_smart", "act_rasterize_smart", "act_edit_text",
+                     "act_rasterize_text", "act_edit_fill",
                      "act_rasterize_fill", "act_layer_style",
                      "act_clear_style", None, "act_mask_reveal", "act_mask_hide", "act_mask_edit",
                      "act_mask_disable", "act_mask_apply", "act_mask_delete", "act_mask_select"):

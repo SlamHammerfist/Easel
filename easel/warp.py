@@ -168,12 +168,9 @@ def mesh_size(ctrl):
 
 def warp_over(piece, src, ctrl, base, smooth=True, n=None):
     """`base` (a canvas-sized image) with `piece` (the pixels of box `src`) drawn bent by `ctrl` over it."""
-    from PySide6.QtGui import QPainter
     if n is None:
         n = mesh_size(ctrl)
-    W, H = base.width(), base.height()
-    srcarr = _premul_array(piece).astype(np.float32)
-    h, w = srcarr.shape[:2]
+    w, h = piece.width(), piece.height()
     if w == 0 or h == 0:
         return QImage(base)
     # reach a pixel past the box (the patch carries on smoothly), so smooth edges fade out rather than cut off
@@ -181,6 +178,19 @@ def warp_over(piece, src, ctrl, base, smooth=True, n=None):
     uu, vv = np.meshgrid(np.linspace(-mu, 1 + mu, n + 1), np.linspace(-mv, 1 + mv, n + 1))
     D = evaluate(ctrl, uu, vv)                           # canvas positions of the mesh
     S = np.stack([uu * w, vv * h], -1)                   # their places in the piece
+    return draw_mesh(piece, S, D, base, smooth)
+
+
+def draw_mesh(piece, S, D, base, smooth=True):
+    """`base` with `piece` drawn through a mesh: grid points S (positions in the piece, (n+1, n+1, 2)) land at
+    D (positions on the canvas, same shape); each cell is two flat triangles."""
+    from PySide6.QtGui import QPainter
+    W, H = base.width(), base.height()
+    srcarr = _premul_array(piece).astype(np.float32)
+    h, w = srcarr.shape[:2]
+    n = S.shape[0] - 1
+    if w == 0 or h == 0 or n < 1:
+        return QImage(base)
     # only the part of the canvas the patch can reach
     rx0 = max(0, int(math.floor(D[..., 0].min())) - 1)
     ry0 = max(0, int(math.floor(D[..., 1].min())) - 1)

@@ -109,6 +109,12 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
   thumbnail. Paint its mask to choose where it shows (with a selection, it starts out showing only there); it
   takes opacity, blend modes and layer styles, refills the canvas after Image Size, Canvas Size, Crop or Rotate,
   and .ora files keep it. *Rasterize Fill Layer* makes it ordinary pixels
+- **Smart objects** (*Layer → Smart Objects → Convert to Smart Object*, or the Properties panel): the layer keeps
+  its original pixels, so you can scale, rotate, skew, distort and warp it as often as you like (Free Transform,
+  Warp, the Move tool, Image Size, Rotate, Crop…) and it's redrawn from the original each time, never blurring.
+  Filters and adjustments you apply to it become **smart filters**, listed in the Properties panel, where you can
+  change (*Edit…*), hide (untick) or remove (✕) them later. Painting on one makes it ordinary pixels (with a note;
+  undo brings the smart object back); *Rasterize Smart Object* does it on purpose. .ora files keep them
 - **Patterns**: *Edit → Define Pattern…* keeps the selected area of the current layer (up to 1024 × 1024) as a
   pattern of your own; the ⋯ menu beside any pattern list adds one from an image file, and renames or deletes yours.
   Fill with them using *Edit → Fill with Pattern…* (scale and opacity, previewed), the Paint Bucket (*Fill:
@@ -271,6 +277,7 @@ existing installs take the full installer instead.
 .\.venv\Scripts\python tests\gradient_test.py      # gradients, the Gradient Editor, Gradient Map
 .\.venv\Scripts\python tests\fill_test.py          # fill layers (colour, gradient, pattern)
 .\.venv\Scripts\python tests\pattern_test.py       # patterns: Define Pattern, Fill with Pattern, bucket, overlay
+.\.venv\Scripts\python tests\smart_test.py         # smart objects and smart filters
 .\.venv\Scripts\python tests\controls_test.py      # the Move tool's transform controls
 .\.venv\Scripts\python tests\text_test.py          # editable text layers
 .\.venv\Scripts\python tests\curves_test.py        # curves

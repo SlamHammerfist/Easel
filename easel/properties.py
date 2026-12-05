@@ -18,12 +18,14 @@ from . import fills as filllib
 # quick actions for each kind of layer: (action key, button text)
 QUICK = {
     "pixel": [("transform", "Free Transform"), ("sel_opaque", "Select Pixels"), ("layer_style", "Layer Style…"),
-              ("liquify", "Liquify…")],
+              ("liquify", "Liquify…"), ("to_smart", "Convert to Smart Object")],
     "text": [("edit_text", "Edit Text…"), ("rasterize_text", "Rasterize"), ("transform", "Free Transform"),
              ("layer_style", "Layer Style…")],
     "adjust": [("edit_adjust", "Edit Adjustment…"), ("mask_select", "Load Mask")],
     "fill": [("edit_fill", "Edit Fill…"), ("rasterize_fill", "Rasterize"), ("layer_style", "Layer Style…"),
              ("mask_select", "Load Mask")],
+    "smart": [("transform", "Free Transform"), ("warp", "Warp"), ("rasterize_smart", "Rasterize"),
+              ("layer_style", "Layer Style…")],
     "group": [("ungroup", "Ungroup"), ("layer_style", "Layer Style…")],
 }
 # a pixel or text layer's mask: one button to add it, or two to work with it
@@ -40,6 +42,8 @@ def layer_kind(l):
         return "adjust"
     if l.fill is not None:
         return "fill"
+    if l.smart is not None:
+        return "smart"
     if l.text is not None:
         return "text"
     return "pixel"
@@ -94,7 +98,8 @@ class PropertiesPanel(QScrollArea):
             return (id(d), "canvas")
         l = d.layer
         return (id(d), l.uid, layer_kind(l), l.mask is not None, l.editing_mask and l.adjust is None,
-                l.adjust["kind"] if l.adjust else None)
+                l.adjust["kind"] if l.adjust else None,
+                tuple((f["kind"], f.get("on", True)) for f in l.smart["filters"]) if l.smart else None)
 
     def refresh(self):
         sig = self._signature()
@@ -129,7 +134,7 @@ class PropertiesPanel(QScrollArea):
             l = d.layer
             kind = layer_kind(l)
             title = {"pixel": "Pixel Layer", "text": "Text Layer", "group": "Group",
-                     "adjust": "Adjustment Layer", "fill": "Fill Layer"}[kind]
+                     "adjust": "Adjustment Layer", "fill": "Fill Layer", "smart": "Smart Object"}[kind]
             if kind == "adjust":
                 title += ": " + adjlib.LAYER_KINDS.get(l.adjust["kind"], l.adjust["kind"])
             if kind == "fill":
@@ -144,9 +149,11 @@ class PropertiesPanel(QScrollArea):
                     self._transform_section(canvas=False)
             self._section("Quick Actions")
             items = list(QUICK[kind])
-            if kind in ("pixel", "text"):
+            if kind in ("pixel", "text", "smart"):
                 items += MASK_HAS if l.mask is not None else MASK_ADD
             self._quick(items)
+            if kind == "smart":
+                self._smart_filters(l)
         lay.addStretch(1)
         # buttons and boxes share the column's width instead of insisting on their text width (no sideways
         # scrolling in a narrow side panel)
@@ -182,6 +189,58 @@ class PropertiesPanel(QScrollArea):
         f.setBold(True)
         h.setFont(f)
         self.lay.addWidget(h)
+
+    def _smart_filters(self, l):
+        """A smart object's filters: tick to show, Edit… to change, ✕ to remove."""
+        from PySide6.QtWidgets import QCheckBox, QHBoxLayout
+        from . import smart as smartlib
+        self._section("Smart Filters")
+        filters = l.smart["filters"]
+        if not filters:
+            self._note("Filters you apply from the Filter menu or Image → Adjustments become smart filters here: "
+                       "you can change, hide or remove them later.")
+            return
+        win = self.window()
+        for i, f in enumerate(filters):
+            row = QHBoxLayout()
+            cb = QCheckBox(smartlib.filter_title(f))
+            cb.setObjectName(f"smartFilter{i}")
+            cb.setChecked(f.get("on", True))
+            cb.setToolTip("Show or hide this filter")
+            cb.toggled.connect(lambda on, i=i: self._toggle_filter(i, on))
+            row.addWidget(cb, 1)
+            if adjlib.has_settings(f["kind"]):
+                e = QPushButton("Edit…")
+                e.setObjectName(f"smartFilterEdit{i}")
+                e.setToolTip("Change this filter's settings")
+                e.clicked.connect(lambda c=False, i=i: hasattr(self.window(), "edit_smart_filter")
+                                  and self.window().edit_smart_filter(i))
+                row.addWidget(e)
+            x = QPushButton("✕")
+            x.setObjectName(f"smartFilterDelete{i}")
+            x.setFixedWidth(28)
+            x.setToolTip("Remove this filter")
+            x.clicked.connect(lambda c=False, i=i: self._delete_filter(i))
+            row.addWidget(x)
+            self.lay.addLayout(row)
+
+    def _toggle_filter(self, i, on):
+        import copy
+        d = self.doc
+        if d is None or d.layer.smart is None or i >= len(d.layer.smart["filters"]):
+            return
+        fl = copy.deepcopy(d.layer.smart["filters"])
+        fl[i]["on"] = on
+        d.set_smart_filters(fl, label="Show Smart Filter" if on else "Hide Smart Filter")
+
+    def _delete_filter(self, i):
+        import copy
+        d = self.doc
+        if d is None or d.layer.smart is None or i >= len(d.layer.smart["filters"]):
+            return
+        fl = copy.deepcopy(d.layer.smart["filters"])
+        del fl[i]
+        d.set_smart_filters(fl, label="Delete Smart Filter")
 
     def _note(self, text):
         n = QLabel(text)

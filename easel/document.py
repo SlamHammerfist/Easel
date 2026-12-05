@@ -9,6 +9,7 @@ from . import adjustments as adjlib
 from . import fills as filllib
 from . import fx as fxlib
 from . import paths as pathlib
+from . import smart as smartlib
 from . import text as textlib
 from .imageops import LAYER_FORMAT
 
@@ -52,7 +53,7 @@ def new_mask(w, h, reveal=True):
 class Layer:
     def __init__(self, name, image, visible=True, opacity=1.0, blend="normal", locked=False,
                  mask=None, mask_enabled=True, edit_mask=False, text=None, effects=None, adjust=None,
-                 is_group=False, parent=None, uid=None, collapsed=False, clip=False, fill=None):
+                 is_group=False, parent=None, uid=None, collapsed=False, clip=False, fill=None, smart=None):
         self.uid = uid if uid is not None else next(_uids)   # stays the same through undo, so groups can point at it
         self.parent = parent              # uid of the group this layer is in, or None at the top level
         self.is_group = is_group          # a group: its layers are the ones directly below it whose parent it is
@@ -72,6 +73,7 @@ class Layer:
         self.adjust = adjust              # an adjustment layer's {"kind", "params"} (see adjustments.py) or None
         self.fill = fill                  # a fill layer's {"kind", "params"} (see fills.py) or None; its pixels
                                           # are drawn from it
+        self.smart = smart                # a smart object (see smart.py) or None; its pixels are drawn from it
         self._fx_cache = None             # (key, styled image of the whole canvas)
         self._adj_cache = None            # an adjustment layer's (key, image so far, with it applied)
 
@@ -81,7 +83,7 @@ class Layer:
                      QImage(self.mask) if self.mask is not None else None, self.mask_enabled, self.edit_mask,
                      textlib.copy_info(self.text), fxlib.copy_effects(self.effects),
                      adjlib.copy_adjust(self.adjust), self.is_group, self.parent, self.uid, self.collapsed,
-                     self.clip, filllib.copy_fill(self.fill))
+                     self.clip, filllib.copy_fill(self.fill), smartlib.copy_smart(self.smart))
         l._fx_cache = self._fx_cache      # still valid while the pixels, mask and style match its key
         l._adj_cache = self._adj_cache
         return l
@@ -98,6 +100,10 @@ class Layer:
     @property
     def is_fill(self):
         return self.fill is not None
+
+    @property
+    def is_smart(self):
+        return self.smart is not None
 
     def state_key(self):
         """Everything about the layer that changes how the image looks."""
@@ -675,6 +681,71 @@ class Document(QObject):
         self.layers_changed.emit()
         return True
 
+    # ------------------------------------------------------------ smart objects
+    def can_convert_to_smart(self, index=None):
+        l = self.layers[self.active if index is None else index]
+        return not (l.is_group or l.adjust is not None or l.fill is not None or l.smart is not None)
+
+    def convert_to_smart(self, index=None):
+        """Layer > Smart Objects > Convert to Smart Object: the layer keeps its pixels as they are now, so
+        transforms, warps and filters can be redone from them without loss. False if it can't be."""
+        index = self.active if index is None else index
+        l = self.layers[index]
+        if not self.can_convert_to_smart(index):
+            return False
+        b = self.layer_bounds(index)
+        if b is None:
+            return False                         # nothing to keep
+        self.checkpoint("Convert to Smart Object")
+        l.smart = smartlib.new(l.image.copy(b), QTransform.fromTranslate(b.x(), b.y()))
+        l.text = None
+        l.image = smartlib.render(l.smart, self.width, self.height)
+        self.layers_changed.emit()
+        self.changed.emit(QRect())
+        return True
+
+    def rasterize_smart(self, index=None):
+        """Turn a smart object into an ordinary pixel layer that looks the same."""
+        index = self.active if index is None else index
+        l = self.layers[index]
+        if l.smart is None:
+            return False
+        self.checkpoint("Rasterize Smart Object")
+        l.smart = None
+        self.layers_changed.emit()
+        return True
+
+    def warp_smart(self, src, ctrl, index=None, mask=None, label="Warp"):
+        """Bend a smart object (the box `src` onto control points `ctrl`); it's redrawn from its source.
+        `mask`: the layer's mask bent the same way (or None to leave it)."""
+        index = self.active if index is None else index
+        l = self.layers[index]
+        self.checkpoint(label)
+        smartlib.add_warp(l.smart, src, ctrl)
+        l.image = smartlib.render(l.smart, self.width, self.height)
+        if mask is not None:
+            l.mask = mask
+        self.changed.emit(QRect())
+        self.layers_changed.emit()
+
+    def set_smart_filters(self, filters, index=None, label="Smart Filters"):
+        """Change a smart object's filters (add, edit, hide, reorder or remove them)."""
+        import copy
+        index = self.active if index is None else index
+        l = self.layers[index]
+        if l.smart is None or l.smart["filters"] == filters:
+            return
+        self.checkpoint(label)
+        l.smart["filters"] = copy.deepcopy(filters)
+        l.image = smartlib.render(l.smart, self.width, self.height)
+        self.changed.emit(QRect())
+        self.layers_changed.emit()
+
+    def add_smart_filter(self, kind, params=None, index=None):
+        index = self.active if index is None else index
+        f = smartlib.new_filter(kind, params)
+        self.set_smart_filters(self.layers[index].smart["filters"] + [f], index, smartlib.filter_title(f))
+
     def set_adjustment(self, params, index=None, label=None):
         """Change an adjustment layer's settings."""
         index = self.active if index is None else index
@@ -855,6 +926,7 @@ class Document(QObject):
         if below.fill is not None:
             below.fill = None                    # what's merged into it is pixels, so the fill can't be redrawn
             below.edit_mask = False
+        below.smart = None
         if top.adjust is not None:
             # the adjustment is applied to the layer below (only), as it showed through its mask
             if top.visible:
@@ -943,6 +1015,10 @@ class Document(QObject):
 
     # ------------------------------------------------------------ text layers
     def _drop_text(self, l):
+        if l.smart is not None:
+            l.smart = None
+            self.notice.emit(f"“{l.name}” is now a pixel layer, so it's no longer a smart object "
+                             "(undo to get the smart object back).")
         if l.text is not None:
             l.text = None
             self.notice.emit(f"“{l.name}” is now a pixel layer, so its text can't be edited any more "
@@ -1167,12 +1243,16 @@ class Document(QObject):
                 l.mask = (mask_fn or fn)(l.mask)
             if l.fill is not None:
                 l.image = filllib.render(l.fill, w, h)      # a fill always covers the whole canvas
+            elif l.smart is not None and matrix is not None:
+                smartlib.add_transform(l.smart, matrix)
+                l.image = smartlib.render(l.smart, w, h)
             elif l.text is not None and matrix is not None:
                 l.text["matrix"] = l.text["matrix"] * matrix
                 l.image = textlib.render_layer(l.text, w, h)
             else:
                 l.image = fn(l.image)
                 l.text = None
+                l.smart = None
         self.width, self.height = w, h
         if self.selection is not None:
             self.selection = sel_fn(self.selection) if sel_fn else None
@@ -1211,6 +1291,7 @@ class Document(QObject):
         if fill is not None and self.layers[0].fill is None and self.layers[0].adjust is None:
             bg = self.layers[0]           # (a fill layer at the bottom already covers the new area)
             bg.text = None
+            bg.smart = None
             out = new_image(w, h, fill)
             p = QPainter(out)
             p.drawImage(0, 0, bg.image)
@@ -1374,6 +1455,14 @@ class Document(QObject):
         l = self.layer
         sel = None if whole else self.selection
         carry_mask = l.mask is not None and not l.editing_mask and sel is None
+        if l.smart is not None and not l.editing_mask and sel is None:
+            smartlib.add_transform(l.smart, transform)
+            l.image = smartlib.render(l.smart, self.width, self.height, smooth)
+            if carry_mask:
+                l.mask = transform_mask(l.mask, transform, smooth)
+            self.changed.emit(QRect())
+            self.layers_changed.emit()
+            return
         if l.text is not None and not l.editing_mask and sel is None:
             self._retext(l, transform)
             if carry_mask:
@@ -1429,7 +1518,8 @@ class Document(QObject):
         just that box, so the result fills `dst` exactly instead of spilling a soft pixel over its edges."""
         t = QTransform().translate(dst.x(), dst.y()).scale(dst.width() / src.width(), dst.height() / src.height())             .translate(-src.x(), -src.y())
         l = self.layer
-        if l.is_group or l.text is not None or l.editing_mask or l.adjust is not None or l.fill is not None:
+        if l.is_group or l.text is not None or l.editing_mask or l.adjust is not None or l.fill is not None \
+                or l.smart is not None:
             self.transform_layer(t, label, True, whole=True)
             return
         self.checkpoint(label)
@@ -1457,6 +1547,10 @@ class Document(QObject):
                 continue                         # only its mask moves
             if l.text is not None:
                 self._retext(l, transform)
+                continue
+            if l.smart is not None:
+                smartlib.add_transform(l.smart, transform)
+                l.image = smartlib.render(l.smart, self.width, self.height, smooth)
                 continue
             out = new_image(self.width, self.height)
             p = QPainter(out)

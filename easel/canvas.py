@@ -2842,8 +2842,8 @@ class CanvasView(QAbstractScrollArea):
             self.doc.transform_layer(QTransform.fromTranslate(delta.x(), delta.y()), "Move", smooth=False)
             return
         l = self.doc.layer
-        if l.text is not None and not l.editing_mask and self.doc.selection is None:
-            # a whole text layer moves its text, so it stays editable
+        if (l.text is not None or l.smart is not None) and not l.editing_mask and self.doc.selection is None:
+            # a whole text layer moves its text, so it stays editable (a smart object: redrawn from its source)
             self.override = None
             self.doc.transform_layer(QTransform.fromTranslate(delta.x(), delta.y()), "Move")
             return
@@ -3241,8 +3241,9 @@ class CanvasView(QAbstractScrollArea):
         self._xform_internal = True
         try:
             l = doc.layers[x["layer"]]
-            if l.text is not None and x["sel"] is None and not x["editing_mask"]:
+            if (l.text is not None or l.smart is not None) and x["sel"] is None and not x["editing_mask"]:
                 # a whole text layer: the text is redrawn through the transform, sharp and still editable
+                # (a smart object: redrawn from its original pixels)
                 self.xform = None
                 self.override = None
                 doc.transform_layer(m, "Free Transform", x["smooth"])
@@ -3514,8 +3515,14 @@ class CanvasView(QAbstractScrollArea):
         doc = self.doc
         self._xform_internal = True
         try:
-            doc.checkpoint("Warp")
             l = doc.layers[x["layer"]]
+            if l.smart is not None and x["sel"] is None and not x["editing_mask"]:
+                # a smart object keeps the warp and redraws from its source
+                self.xform = None
+                self.override = None
+                doc.warp_smart(x["src"], x["warp"]["ctrl"], x["layer"], mask)
+                return
+            doc.checkpoint("Warp")
             if l.text is not None and not x["editing_mask"]:
                 l.text = None                   # bent text is pixels from now on
             self.xform = None

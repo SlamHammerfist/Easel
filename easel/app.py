@@ -31,6 +31,7 @@ from . import gradients as gradlib
 from . import adjustments as adjlib
 from . import fills as filllib
 from . import patterns as patlib
+from . import smart as smartlib
 from . import recovery as reclib
 from . import shapes as shapelib
 from . import warp as warplib
@@ -417,6 +418,9 @@ class MainWindow(QMainWindow):
             a = QAction(title, self)
             a.triggered.connect(lambda c=False, k=kind: self.new_fill_layer(k))
             self.fill_layer_actions[kind] = a
+        self.act_to_smart = A("&Convert to Smart Object", lambda: self.convert_to_smart())
+        self.act_rasterize_smart = A("&Rasterize Smart Object", lambda: self.doc and (
+            self.layers._settle(), self.doc.rasterize_smart()))
         self.act_edit_fill = A("Edit &Fill…", lambda: self.edit_fill())
         self.act_rasterize_fill = A("Rasterize Fill La&yer", lambda: self.doc and (
             self.layers._settle(), self.doc.rasterize_fill()))
@@ -587,6 +591,8 @@ class MainWindow(QMainWindow):
         self.adjust_menu = l.addMenu(icon("adjust"), "New &Adjustment Layer")
         self.adjust_menu.addActions(list(self.adjust_layer_actions.values()))
         l.addActions([self.act_edit_fill, self.act_rasterize_fill, self.act_edit_adjust])
+        so = l.addMenu("Smart &Objects")
+        so.addActions([self.act_to_smart, self.act_rasterize_smart])
         # the Layers panel's button offers both, as in Photoshop
         self.fill_adjust_menu = QMenu(self)
         self.fill_adjust_menu.addActions(list(self.fill_layer_actions.values()))
@@ -754,6 +760,7 @@ class MainWindow(QMainWindow):
             "edit_text": self.act_edit_text, "rasterize_text": self.act_rasterize_text,
             "edit_adjust": self.act_edit_adjust, "ungroup": self.act_ungroup,
             "edit_fill": self.act_edit_fill, "rasterize_fill": self.act_rasterize_fill,
+            "warp": self.act_warp, "to_smart": self.act_to_smart, "rasterize_smart": self.act_rasterize_smart,
             "mask_edit": self.act_mask_edit, "mask_disable": self.act_mask_disable,
             "mask_select": self.act_mask_select, "mask_apply": self.act_mask_apply,
             "mask_delete": self.act_mask_delete, "mask_reveal": self.act_mask_reveal,
@@ -1590,6 +1597,8 @@ class MainWindow(QMainWindow):
             self.act_edit_adjust.setEnabled(adj and adjlib.has_settings(d.layer.adjust["kind"]))
             self.act_edit_fill.setEnabled(is_fill)
             self.act_rasterize_fill.setEnabled(is_fill)
+            self.act_to_smart.setEnabled(d.can_convert_to_smart())
+            self.act_rasterize_smart.setEnabled(d.layer.smart is not None)
             for a in (self.act_mask_edit, self.act_mask_apply, self.act_mask_delete):
                 a.setEnabled(has_mask and not adj and not is_fill)
             self.act_mask_disable.setChecked(has_mask and not d.layer.mask_enabled)
@@ -1602,7 +1611,7 @@ class MainWindow(QMainWindow):
                           self.act_numeric_transform, self.act_warp, self.act_layer_flip_h, self.act_layer_flip_v,
                           self.act_layer_rot_cw, self.act_layer_rot_ccw, self.act_lock_layer, self.act_edit_text,
                           self.act_rasterize_text, self.act_layer_style, self.act_edit_adjust, self.act_clear_style,
-                          self.act_edit_fill, self.act_rasterize_fill,
+                          self.act_edit_fill, self.act_rasterize_fill, self.act_to_smart, self.act_rasterize_smart,
                           self.act_mask_reveal, self.act_mask_hide, self.act_mask_edit, self.act_mask_disable,
                           self.act_mask_apply, self.act_mask_delete, self.act_mask_select, self.act_layer_from_sel,
                           self.act_liquify, self.act_clear, self.act_fill_fg, self.act_fill_bg, self.act_caf,
@@ -2490,6 +2499,11 @@ class MainWindow(QMainWindow):
 
     def adjust(self, key):
         title, fn, params, checks = ADJUSTMENTS[key]
+        if self._smart_target():
+            vals = self._run_smart_filter(key)
+            if vals is not None:
+                self.doc.add_smart_filter(key, vals)
+            return
         tgt = self._filter_target()
         if tgt is None:
             return
@@ -2527,6 +2541,95 @@ class MainWindow(QMainWindow):
         else:
             v._cancel_preview()
 
+    def _smart_target(self):
+        """Whether filters go to the current layer as smart filters (it's a smart object, its pixels chosen)."""
+        d = self.doc
+        if d is None or not d.layer_selected:
+            return False
+        l = d.layer
+        if l.smart is None or l.editing_mask:
+            return False
+        self.layers._settle()
+        if d.selection is not None:
+            self.hint("Smart filters work on the whole smart object; the selection is left out.")
+        return True
+
+    def _run_smart_filter(self, kind, values=None, at=None, index=None):
+        """A filter's window for a smart object, previewed on the canvas: a new filter on top, or (`at`) the
+        filter at that place in its list. Returns the chosen settings, or None on Cancel."""
+        import copy
+        d = self.doc
+        index = d.active if index is None else index
+        l = d.layers[index]
+        s = l.smart
+        orig, orig_img = copy.deepcopy(s["filters"]), l.image
+        below = orig[:at] if at is not None else orig
+        arr = ops.to_array(smartlib.apply_filters(smartlib.render_placed(s, d.width, d.height), below))
+        if kind == "curves":
+            dd = dlg.CurvesDialog(self, arr, None, values=values)
+        elif kind == "gradient_map":
+            from .gradienteditor import GradientMapDialog
+            dd = GradientMapDialog(self, self.gradient_store, values, self.opts.primary, self.opts.secondary)
+        else:
+            title, _fn, params, checks = ADJUSTMENTS[kind]
+            dd = dlg.AdjustDialog(self, title, params, checks, values=values)
+        dd.setWindowTitle(f"{smartlib.filter_title({'kind': kind})} (Smart Filter)")
+
+        def show(vals):
+            fl = copy.deepcopy(orig)
+            if vals:
+                if at is None:
+                    fl.append(smartlib.new_filter(kind, vals))
+                else:
+                    fl[at]["params"] = copy.deepcopy(vals)
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                s["filters"] = fl
+                l.image = smartlib.render(s, d.width, d.height)
+            finally:
+                QApplication.restoreOverrideCursor()
+            d.changed.emit(QRect())
+        dd.preview.connect(show)
+        ok = dd.exec() == dlg.QDialog.Accepted
+        s["filters"], l.image = orig, orig_img
+        d.changed.emit(QRect())
+        return dd.values() if ok else None
+
+    def edit_smart_filter(self, i, index=None):
+        """Change the settings of a smart object's filter i in its window."""
+        import copy
+        d = self.doc
+        if d is None:
+            return False
+        index = d.active if index is None else index
+        l = d.layers[index]
+        if l.smart is None or not 0 <= i < len(l.smart["filters"]):
+            return False
+        f = l.smart["filters"][i]
+        if not adjlib.has_settings(f["kind"]):
+            return False
+        vals = self._run_smart_filter(f["kind"], f["params"], at=i, index=index)
+        if vals is None:
+            return False
+        fl = copy.deepcopy(l.smart["filters"])
+        fl[i]["params"] = vals
+        d.set_smart_filters(fl, index, f"Edit {smartlib.filter_title(f)}")
+        return True
+
+    @_need_doc
+    def convert_to_smart(self):
+        d = self.doc
+        self.layers._settle()
+        if not d.can_convert_to_smart():
+            self.hint("Only a pixel or text layer can become a smart object.")
+            return False
+        if not d.convert_to_smart():
+            self.hint("The layer is empty, so there's nothing to keep.")
+            return False
+        self.hint("Now a smart object: transform, warp and filter it as often as you like; it's redrawn from its "
+                  "original pixels each time.")
+        return True
+
     @_need_doc
     def liquify(self):
         """Filter > Liquify: push, twirl, pucker and bloat the layer's pixels in a window of its own."""
@@ -2553,6 +2656,9 @@ class MainWindow(QMainWindow):
     @_need_doc
     def instant(self, key):
         title, fn = INSTANT[key]
+        if self._smart_target():
+            self.doc.add_smart_filter(key)
+            return
         tgt = self._filter_target()
         if tgt is None:
             return

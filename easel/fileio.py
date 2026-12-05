@@ -11,6 +11,7 @@ from PySide6.QtGui import QImage, QImageReader, QPainter
 from .document import BLEND_ORA, ORA_BLEND, PASS, Document, Layer, new_group, new_image, new_mask
 from . import adjustments as adjlib
 from . import fills as filllib
+from . import smart as smartlib
 from . import fx as fxlib
 from . import paths as pathlib
 from . import text as textlib
@@ -76,6 +77,8 @@ TEXT_ATTR = f"{{{EASEL_NS}}}text"     # a text layer's settings as JSON (other p
 FX_ATTR = f"{{{EASEL_NS}}}effects"   # the layer style as JSON (other programs show the layer without it)
 ADJ_ATTR = f"{{{EASEL_NS}}}adjustment"  # an adjustment layer's kind and settings (elsewhere: an empty layer)
 FILL_ATTR = f"{{{EASEL_NS}}}fill"      # a fill layer's kind and settings (other programs see its pixels)
+SMART_ATTR = f"{{{EASEL_NS}}}smart"    # a smart object's placement and filters (other programs see its pixels)
+SMART_SRC_ATTR = f"{{{EASEL_NS}}}smart-src"   # ... and where its original pixels are kept in the file
 COLLAPSED_ATTR = f"{{{EASEL_NS}}}collapsed"  # a group folded away in the Layers panel
 CLIP_ATTR = f"{{{EASEL_NS}}}clip"     # clipping mask (other programs show the layer unclipped)
 GUIDES_ATTR = f"{{{EASEL_NS}}}guides"  # guide lines as JSON [["h", y], ["v", x], ...] on <image>
@@ -135,6 +138,11 @@ def save_ora(doc, path):
                 attrs[ADJ_ATTR] = adjlib.to_json(l.adjust)
             if l.fill is not None:
                 attrs[FILL_ATTR] = filllib.to_json(l.fill)
+            if l.smart is not None:
+                ssrc = f"data/smart{i}.png"
+                z.writestr(ssrc, _png_bytes(l.smart["source"]), compress_type=zipfile.ZIP_STORED)
+                attrs[SMART_ATTR] = smartlib.to_json(l.smart)
+                attrs[SMART_SRC_ATTR] = ssrc
             if l.clip:
                 attrs[CLIP_ATTR] = "true"
             ET.SubElement(stack, "layer", attrs)
@@ -217,6 +225,17 @@ def load_ora(path):
                             if layer.mask is None:
                                 layer.mask = new_mask(w, h)
                             layer.edit_mask = True
+                    sj, ssrc = el.get(SMART_ATTR), el.get(SMART_SRC_ATTR)
+                    if sj and ssrc and layer.adjust is None:
+                        src_img = QImage()
+                        try:
+                            src_img.loadFromData(z.read(ssrc))
+                        except KeyError:
+                            pass
+                        layer.smart = smartlib.from_json(sj, src_img)     # None if unreadable: it stays as pixels
+                        if layer.smart is not None:
+                            layer.text = None
+                            layer.image = smartlib.render(layer.smart, w, h)
                     fl = el.get(FILL_ATTR)
                     if fl and layer.adjust is None:
                         layer.fill = filllib.from_json(fl)      # None if unreadable: it stays as pixels
