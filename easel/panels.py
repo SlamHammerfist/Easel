@@ -376,6 +376,7 @@ class LayerList(QListWidget):
     text_thumb_double_clicked = Signal(int)
     adjust_double_clicked = Signal(int)
     fill_double_clicked = Signal(int)
+    smart_double_clicked = Signal(int)
     fx_double_clicked = Signal(int)
     empty_clicked = Signal()            # a click below the layers: deselect them
 
@@ -438,6 +439,11 @@ class LayerList(QListWidget):
                 img_r, _ = thumb_rects(self.visualItemRect(item), True, self._depth(li))
                 if img_r.adjusted(-3, -3, 3, 3).contains(e.position()):
                     self.adjust_double_clicked.emit(li)
+                    return
+            if li < len(doc.layers) and doc.layers[li].smart is not None:
+                img_r, _ = thumb_rects(self.visualItemRect(item), doc.layers[li].mask is not None, self._depth(li))
+                if img_r.adjusted(-3, -3, 3, 3).contains(e.position()):
+                    self.smart_double_clicked.emit(li)
                     return
             if li < len(doc.layers) and doc.layers[li].fill is not None:
                 img_r, _ = thumb_rects(self.visualItemRect(item), True, self._depth(li))
@@ -529,6 +535,9 @@ class LayersPanel(QWidget):
         self.list.text_thumb_double_clicked.connect(self._edit_text)
         self.list.adjust_double_clicked.connect(
             lambda i: hasattr(self.window(), "edit_adjustment") and (self._settle(), self.window().edit_adjustment(i)))
+        self.list.smart_double_clicked.connect(
+            lambda i: hasattr(self.window(), "edit_smart_contents") and (
+                self._settle(), self.window().edit_smart_contents(i)))
         self.list.fill_double_clicked.connect(
             lambda i: hasattr(self.window(), "edit_fill") and (self._settle(), self.window().edit_fill(i)))
         self.list.fx_double_clicked.connect(
@@ -744,7 +753,7 @@ class LayersPanel(QWidget):
         for name in ("act_new_layer", "act_dup_layer", "act_rename_layer", "act_delete_layer", None,
                      "act_new_group", "act_group", "act_ungroup", "act_clip", None,
                      "act_merge_down", "act_merge_visible", "act_flatten", None, "act_layer_from_sel",
-                     "act_lock_layer", None, "act_to_smart", "act_rasterize_smart", "act_edit_text",
+                     "act_lock_layer", None, "act_to_smart", "act_edit_contents", "act_rasterize_smart", "act_edit_text",
                      "act_rasterize_text", "act_edit_fill",
                      "act_rasterize_fill", "act_layer_style",
                      "act_clear_style", None, "act_mask_reveal", "act_mask_hide", "act_mask_edit",

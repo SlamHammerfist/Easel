@@ -113,7 +113,9 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
   its original pixels, so you can scale, rotate, skew, distort and warp it as often as you like (Free Transform,
   Warp, the Move tool, Image Size, Rotate, Crop…) and it's redrawn from the original each time, never blurring.
   Filters and adjustments you apply to it become **smart filters**, listed in the Properties panel, where you can
-  change (*Edit…*), hide (untick) or remove (✕) them later. Painting on one makes it ordinary pixels (with a note;
+  change (*Edit…*), hide (untick) or remove (✕) them later. *Edit Contents* (or double-click the thumbnail)
+  opens its original pixels in a tab of their own; Save there (Ctrl+S) updates the smart object, transforms and
+  filters redone. Painting on one makes it ordinary pixels (with a note;
   undo brings the smart object back); *Rasterize Smart Object* does it on purpose. .ora files keep them
 - **Patterns**: *Edit → Define Pattern…* keeps the selected area of the current layer (up to 1024 × 1024) as a
   pattern of your own; the ⋯ menu beside any pattern list adds one from an image file, and renames or deletes yours.

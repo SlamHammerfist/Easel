@@ -24,8 +24,8 @@ QUICK = {
     "adjust": [("edit_adjust", "Edit Adjustment…"), ("mask_select", "Load Mask")],
     "fill": [("edit_fill", "Edit Fill…"), ("rasterize_fill", "Rasterize"), ("layer_style", "Layer Style…"),
              ("mask_select", "Load Mask")],
-    "smart": [("transform", "Free Transform"), ("warp", "Warp"), ("rasterize_smart", "Rasterize"),
-              ("layer_style", "Layer Style…")],
+    "smart": [("edit_contents", "Edit Contents"), ("transform", "Free Transform"), ("warp", "Warp"),
+              ("rasterize_smart", "Rasterize"), ("layer_style", "Layer Style…")],
     "group": [("ungroup", "Ungroup"), ("layer_style", "Layer Style…")],
 }
 # a pixel or text layer's mask: one button to add it, or two to work with it

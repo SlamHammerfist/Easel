@@ -8,7 +8,7 @@ os.environ["EASEL_SETTINGS"] = os.path.join(tempfile.mkdtemp(), "settings.ini") 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import numpy as np
-from PySide6.QtCore import QRect, QRectF, QTimer
+from PySide6.QtCore import QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QTransform
 from PySide6.QtWidgets import QApplication, QCheckBox, QLabel, QPushButton
 
@@ -323,6 +323,96 @@ win.layers.refresh()
 app.processEvents()
 win.act_rasterize_smart.trigger()
 check(dw.layer.smart is None, "Rasterize Smart Object")
+
+# ---------------------------------------------------------------- Edit Contents
+import easel.app as A
+from PySide6.QtWidgets import QMessageBox
+de = art_doc(300, 200)
+win.add_document(de)
+app.processEvents()
+check(not win.act_edit_contents.isEnabled(), "Edit Contents is only for smart objects")
+de.convert_to_smart()
+de.transform_layer(QTransform.fromScale(2, 2), "Scale")          # the picture is drawn twice as big now
+de.add_smart_filter("invert")
+app.processEvents()
+check(win.act_edit_contents.isEnabled(), "and a smart object has it")
+parent_tab = win.view
+tabs = win.tabs.count()
+win.act_edit_contents.trigger()
+app.processEvents()
+child = win.doc
+check(win.tabs.count() == tabs + 1 and child is not de and child.smart_parent == (de, de.layer.uid),
+      "Edit Contents opens the original pixels in a tab of their own")
+check((child.width, child.height) == (60, 50) and (arr(child.layer.image) == arr(de.layer.smart["source"])).all(),
+      "exactly as they were kept (not transformed or filtered)")
+check(child.title() == "Layer 1 (contents)" and "Save (Ctrl+S) updates" in win.tabs.tabToolTip(win.tabs.currentIndex()),
+      "its tab says what it is")
+check(not child.dirty, "it starts unchanged")
+win.tabs.setCurrentWidget(parent_tab)
+win.act_edit_contents.trigger()
+app.processEvents()
+check(win.tabs.count() == tabs + 1 and win.doc is child, "asking again goes to the same tab")
+n = len(de.history_labels()[0])
+child.checkpoint("Paint")
+img = QImage(child.layer.image)
+pp = QPainter(img)
+pp.fillRect(0, 0, 60, 50, QColor("#00ff00"))
+pp.end()
+child.set_layer_image(img)
+check(child.dirty and de.layer.smart["source"].pixelColor(5, 5).name() != "#00ff00",
+      "editing the contents doesn't change the image until you save")
+check(win.save() and not child.dirty, "Save")
+check(de.layer.smart is not None and de.layer.smart["source"].pixelColor(5, 5).name() == "#00ff00" and
+      de.history_labels()[0][-1] == "Edit Contents" and len(de.history_labels()[0]) == n + 1,
+      "updates the smart object, as one undo step")
+c = arr(de.layer.image)
+check(tuple(c[70, 90, :3]) == (255, 0, 255) and tuple(c[70, 190, :3]) == (255, 0, 255) and c[150, 250, 3] == 0,
+      "redrawn with its transforms and filters (scaled, inverted)")
+de.undo()
+check(de.layer.smart["source"].pixelColor(5, 5).name() != "#00ff00", "undo in the image takes the edit back")
+de.redo()
+child.resize_canvas(80, 50, 0, 0.5)
+win.save(child)
+check(de.layer.smart["source"].width() == 80 and arr(de.layer.image)[70, 230, 3] == 0 and
+      arr(de.layer.image)[70, 90, 3] == 255, "bigger contents make it bigger")
+de.undo()
+
+# a double-click on the thumbnail opens it too
+win.close_tab(win.tabs.indexOf(win.view))
+win.tabs.setCurrentWidget(parent_tab)
+app.processEvents()
+count = win.tabs.count()
+win.layers.list.smart_double_clicked.emit(de.active)
+app.processEvents()
+check(win.tabs.count() == count + 1 and win.doc.smart_parent is not None, "double-click a smart object's thumbnail")
+child2 = win.doc
+
+# closing with changes asks, and Save updates
+child2.checkpoint("Paint")
+child2.set_layer_image(QImage(child2.layer.image).flipped(Qt.Horizontal))
+orig_q = QMessageBox.question
+A.QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Save)
+before_key = de.layer.smart["source"].cacheKey()
+check(win.close_tab(win.tabs.indexOf(win.view)) and de.layer.smart["source"].cacheKey() != before_key,
+      "closing changed contents offers to save, which updates the smart object")
+
+# when the smart object has gone
+win.tabs.setCurrentWidget(parent_tab)
+child3 = win.edit_smart_contents()
+child3.checkpoint("Paint")
+child3.set_layer_image(QImage(child3.layer.image).flipped(Qt.Vertical))
+de.rasterize_smart()
+A.QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Cancel)
+check(win.save(child3) is False and child3.dirty, "if the smart object has gone, saving asks instead (Cancel: nothing)")
+asked = []
+A.QMessageBox.question = staticmethod(lambda *a, **k: (asked.append(a[2]), QMessageBox.Save)[1])
+out = os.path.join(TMP, "contents.ora")
+orig_dlg = A.QFileDialog.getSaveFileName
+A.QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (out, "OpenRaster (*.ora)"))
+check(win.save(child3) and os.path.exists(out) and child3.smart_parent is None and "isn't open any more" in asked[0],
+      "or saves them as a file of their own")
+A.QFileDialog.getSaveFileName = orig_dlg
+A.QMessageBox.question = orig_q
 
 print(f"OK {passed} checks" if not failed else f"{passed}/{passed + failed} passed", flush=True)
 os._exit(1 if failed else 0)

@@ -419,6 +419,7 @@ class MainWindow(QMainWindow):
             a.triggered.connect(lambda c=False, k=kind: self.new_fill_layer(k))
             self.fill_layer_actions[kind] = a
         self.act_to_smart = A("&Convert to Smart Object", lambda: self.convert_to_smart())
+        self.act_edit_contents = A("&Edit Contents", lambda: self.edit_smart_contents())
         self.act_rasterize_smart = A("&Rasterize Smart Object", lambda: self.doc and (
             self.layers._settle(), self.doc.rasterize_smart()))
         self.act_edit_fill = A("Edit &Fill…", lambda: self.edit_fill())
@@ -592,7 +593,7 @@ class MainWindow(QMainWindow):
         self.adjust_menu.addActions(list(self.adjust_layer_actions.values()))
         l.addActions([self.act_edit_fill, self.act_rasterize_fill, self.act_edit_adjust])
         so = l.addMenu("Smart &Objects")
-        so.addActions([self.act_to_smart, self.act_rasterize_smart])
+        so.addActions([self.act_to_smart, self.act_edit_contents, self.act_rasterize_smart])
         # the Layers panel's button offers both, as in Photoshop
         self.fill_adjust_menu = QMenu(self)
         self.fill_adjust_menu.addActions(list(self.fill_layer_actions.values()))
@@ -761,6 +762,7 @@ class MainWindow(QMainWindow):
             "edit_adjust": self.act_edit_adjust, "ungroup": self.act_ungroup,
             "edit_fill": self.act_edit_fill, "rasterize_fill": self.act_rasterize_fill,
             "warp": self.act_warp, "to_smart": self.act_to_smart, "rasterize_smart": self.act_rasterize_smart,
+            "edit_contents": self.act_edit_contents,
             "mask_edit": self.act_mask_edit, "mask_disable": self.act_mask_disable,
             "mask_select": self.act_mask_select, "mask_apply": self.act_mask_apply,
             "mask_delete": self.act_mask_delete, "mask_reveal": self.act_mask_reveal,
@@ -1508,7 +1510,9 @@ class MainWindow(QMainWindow):
             return
         t = v.doc.title() + (" •" if v.doc.dirty else "")
         self.tabs.setTabText(i, t)
-        self.tabs.setTabToolTip(i, v.doc.path or "Not saved yet")
+        link = self._smart_link(v.doc)
+        self.tabs.setTabToolTip(i, f"A smart object's contents: Save (Ctrl+S) updates “{link[1].name}” in "
+                                   f"{link[0].title()}" if link else (v.doc.path or "Not saved yet"))
         if v is self.view:
             self._update_window_title()
 
@@ -1599,6 +1603,7 @@ class MainWindow(QMainWindow):
             self.act_rasterize_fill.setEnabled(is_fill)
             self.act_to_smart.setEnabled(d.can_convert_to_smart())
             self.act_rasterize_smart.setEnabled(d.layer.smart is not None)
+            self.act_edit_contents.setEnabled(d.layer.smart is not None)
             for a in (self.act_mask_edit, self.act_mask_apply, self.act_mask_delete):
                 a.setEnabled(has_mask and not adj and not is_fill)
             self.act_mask_disable.setChecked(has_mask and not d.layer.mask_enabled)
@@ -1612,6 +1617,7 @@ class MainWindow(QMainWindow):
                           self.act_layer_rot_cw, self.act_layer_rot_ccw, self.act_lock_layer, self.act_edit_text,
                           self.act_rasterize_text, self.act_layer_style, self.act_edit_adjust, self.act_clear_style,
                           self.act_edit_fill, self.act_rasterize_fill, self.act_to_smart, self.act_rasterize_smart,
+                          self.act_edit_contents,
                           self.act_mask_reveal, self.act_mask_hide, self.act_mask_edit, self.act_mask_disable,
                           self.act_mask_apply, self.act_mask_delete, self.act_mask_select, self.act_layer_from_sel,
                           self.act_liquify, self.act_clear, self.act_fill_fg, self.act_fill_bg, self.act_caf,
@@ -1765,6 +1771,8 @@ class MainWindow(QMainWindow):
         doc = doc or self.doc
         if doc is None:
             return False
+        if doc.smart_parent is not None:
+            return self._save_smart_contents(doc)
         path = doc.path
         if not path:
             return self.save_as(doc)
@@ -1815,6 +1823,9 @@ class MainWindow(QMainWindow):
         except Exception as e:
             QMessageBox.warning(self, APP_NAME, f"Couldn't save {os.path.basename(path)}.\n\n{e}")
             return False
+        if doc.smart_parent is not None:
+            doc.smart_parent = None          # a copy saved as a file of its own is no longer the contents
+            self.hint("Saved as a file of its own: this tab no longer updates the smart object.")
         doc.path = path
         doc.mark_saved()
         self._update_tab_title(self.tabs.widget(self._tab_of(doc)))
@@ -1855,6 +1866,60 @@ class MainWindow(QMainWindow):
             return
         doc.export_path = path
         self.hint(f"Exported {os.path.basename(path)}")
+
+    def _smart_link(self, doc):
+        """(parent document, its layer) for a smart object's contents whose smart object is still there."""
+        if doc is None or doc.smart_parent is None:
+            return None
+        parent, uid = doc.smart_parent
+        if self._tab_of(parent) < 0:
+            return None
+        i = parent.index_of(uid)
+        if i is None or parent.layers[i].smart is None:
+            return None
+        return parent, parent.layers[i]
+
+    @_need_doc
+    def edit_smart_contents(self, index=None):
+        """Layer > Smart Objects > Edit Contents (or double-click a smart object's thumbnail): its original
+        pixels open in a tab of their own; Save there updates the smart object."""
+        d = self.doc
+        index = d.active if index is None else index
+        l = d.layers[index]
+        if l.smart is None:
+            return None
+        self.layers._settle()
+        for v in self._views():               # already open: go to it
+            if v.doc.smart_parent == (d, l.uid):
+                self.tabs.setCurrentWidget(v)
+                return v.doc
+        src = l.smart["source"]
+        child = Document(src.width(), src.height(), None)
+        child.layers[0].image = QImage(src)
+        child.layers[0].name = l.name
+        child.name_hint = f"{l.name} (contents)"
+        child.smart_parent = (d, l.uid)
+        self.add_document(child)
+        self.hint(f"Editing the contents of “{l.name}”. Save (Ctrl+S) to update it in {d.title()}, with its "
+                  "transforms and filters.")
+        return child
+
+    def _save_smart_contents(self, doc):
+        link = self._smart_link(doc)
+        if link is None:
+            r = QMessageBox.question(self, APP_NAME, "The smart object these contents came from isn't open any "
+                                     "more (its image was closed, or the layer was deleted or rasterized).\n\n"
+                                     "Save them as a file of their own instead?",
+                                     QMessageBox.Save | QMessageBox.Cancel, QMessageBox.Save)
+            return r == QMessageBox.Save and self.save_as(doc)
+        parent, layer = link
+        img = doc.flattened()
+        if img.width() < 1 or img.height() < 1:
+            return False
+        parent.set_smart_source(img, parent.index_of(layer.uid))
+        doc.mark_saved()
+        self.hint(f"Updated “{layer.name}” in {parent.title()}.")
+        return True
 
     def _tab_of(self, doc):
         for i in range(self.tabs.count()):

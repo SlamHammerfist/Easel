@@ -178,6 +178,7 @@ class Document(QObject):
         self.redo_stack = []
         self.base_label = "Open" if background is None else "New"
         self.name_hint = None          # shown instead of "Untitled" when there's no path (a recovered image)
+        self.smart_parent = None       # (document, layer uid) when this is a smart object's contents (Edit Contents)
         self._dirty = False
         self.save_point = 0
 
@@ -712,6 +713,21 @@ class Document(QObject):
             return False
         self.checkpoint("Rasterize Smart Object")
         l.smart = None
+        self.layers_changed.emit()
+        return True
+
+    def set_smart_source(self, img, index=None, label="Edit Contents"):
+        """Give a smart object new original pixels (from Edit Contents). Its transforms, warps and filters
+        are redone on them; they're measured from the contents' top-left corner, so content added there or
+        a different size shifts or grows it the same way."""
+        index = self.active if index is None else index
+        l = self.layers[index]
+        if l.smart is None:
+            return False
+        self.checkpoint(label)
+        l.smart = dict(smartlib.copy_smart(l.smart), source=img.convertToFormat(LAYER_FORMAT))
+        l.image = smartlib.render(l.smart, self.width, self.height)
+        self.changed.emit(QRect())
         self.layers_changed.emit()
         return True
 
