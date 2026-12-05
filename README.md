@@ -116,7 +116,9 @@ Update checks are logged (*☰ → Help → Open Log Folder*).
   change (*Edit…*), hide (untick) or remove (✕) them later. *Edit Contents* (or double-click the thumbnail)
   opens its original pixels in a tab of their own; Save there (Ctrl+S) updates the smart object, transforms and
   filters redone. Painting on one makes it ordinary pixels (with a note;
-  undo brings the smart object back); *Rasterize Smart Object* does it on purpose. .ora files keep them
+  undo brings the smart object back); *Rasterize Smart Object* does it on purpose. *File → Place Embedded…*
+  (or Shift+drag files onto the window) brings image files in as smart objects, scaled down to fit if they're
+  too big, with Free Transform ready. .ora files keep them
 - **Patterns**: *Edit → Define Pattern…* keeps the selected area of the current layer (up to 1024 × 1024) as a
   pattern of your own; the ⋯ menu beside any pattern list adds one from an image file, and renames or deletes yours.
   Fill with them using *Edit → Fill with Pattern…* (scale and opacity, previewed), the Paint Bucket (*Fill:

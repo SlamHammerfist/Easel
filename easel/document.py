@@ -705,6 +705,27 @@ class Document(QObject):
         self.changed.emit(QRect())
         return True
 
+    def place_smart(self, img, name, label="Place Embedded"):
+        """File > Place Embedded: `img` as a new smart object above the active layer, as one undo step.
+        It's centred on the selection (or the image) and, if it's bigger than the image, scaled down to fit
+        inside it, keeping its shape; the original pixels are kept whole, so scaling it back up loses nothing."""
+        img = img.convertToFormat(LAYER_FORMAT)
+        w, h = img.width(), img.height()
+        if w < 1 or h < 1:
+            return None
+        k = min(1.0, self.width / w, self.height / h)
+        c = QRectF(self.selection_bounds()).center() if self.has_selection() else QRectF(self.rect).center()
+        placement = QTransform.fromTranslate(-w / 2, -h / 2) * QTransform.fromScale(k, k) * \
+            QTransform.fromTranslate(c.x(), c.y())
+        if k == 1.0:          # unscaled: keep it on whole pixels so it stays sharp
+            placement = QTransform.fromTranslate(round(c.x() - w / 2), round(c.y() - h / 2))
+        smart = smartlib.new(img, placement)
+        layer = self.add_layer(name, smartlib.render(smart, self.width, self.height), label=label)
+        layer.smart = smart
+        self.layers_changed.emit()
+        self.changed.emit(QRect())
+        return layer
+
     def rasterize_smart(self, index=None):
         """Turn a smart object into an ordinary pixel layer that looks the same."""
         index = self.active if index is None else index

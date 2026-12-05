@@ -333,6 +333,7 @@ class MainWindow(QMainWindow):
         self.act_new_clip = A("New from &Clipboard", self.new_from_clipboard, "Ctrl+Alt+N")
         self.act_open = A("&Open…", self.open_dialog, "Ctrl+O", "open", "Open (Ctrl+O)")
         self.act_open_layers = A("Open as &Layers…", self.open_as_layers, "Ctrl+Shift+O")
+        self.act_place = A("&Place Embedded…", lambda: self.place_embedded(), "Ctrl+Alt+Shift+P")
         self.act_save = A("&Save", self.save, "Ctrl+S", "save", "Save (Ctrl+S)")
         self.act_save_as = A("Save &As…", self.save_as, "Ctrl+Shift+S")
         self.act_export = A("&Export As…", self.export, "Ctrl+Alt+S", "export", "Export as PNG, JPEG, WebP… (Ctrl+Alt+S)")
@@ -533,7 +534,7 @@ class MainWindow(QMainWindow):
         f.addActions([self.act_new, self.act_new_clip, self.act_open])
         self.recent_menu = f.addMenu("Open &Recent")
         self.recent_menu.aboutToShow.connect(self._fill_recent_menu)
-        f.addAction(self.act_open_layers)
+        f.addActions([self.act_open_layers, self.act_place])
         f.addSeparator()
         f.addActions([self.act_save, self.act_save_as, self.act_export])
         f.addSeparator()
@@ -1745,6 +1746,46 @@ class MainWindow(QMainWindow):
                 continue
             self._place_as_layer(img, os.path.splitext(os.path.basename(p))[0], "Place Image")
 
+    def _read_for_place(self, p):
+        """The pixels of an image file to bring into this one (a layered .ora as it looks), or None."""
+        try:
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                return fileio.load_ora(p).flattened() if fileio.is_native(p) else fileio.read_image(p)
+            finally:
+                QApplication.restoreOverrideCursor()
+        except Exception as e:
+            QMessageBox.warning(self, APP_NAME, f"Couldn't open {os.path.basename(p)}.\n\n{e}")
+            return None
+
+    @_need_doc
+    def place_embedded(self, paths=None):
+        """File > Place Embedded (or Shift+drop files on the window): each image comes in as a smart object,
+        centred and scaled down to fit if it's too big, then Free Transform starts on the last one so it can
+        be sized and turned straight away. Returns the layers placed."""
+        if paths is None:
+            start = self.settings.value("last_dir", os.path.expanduser("~/Pictures"))
+            paths, _ = QFileDialog.getOpenFileNames(self, "Place Embedded", start, fileio.open_filter())
+        d = self.doc
+        v = self.view
+        if v is not None and v.xform is not None:
+            v.apply_transform()              # finish a transform in progress first
+        placed = []
+        for p in paths:
+            img = self._read_for_place(p)
+            if img is None:
+                continue
+            layer = d.place_smart(img, os.path.splitext(os.path.basename(p))[0])
+            if layer is not None:
+                placed.append(layer)
+                self.settings.setValue("last_dir", os.path.dirname(os.path.abspath(p)))
+        if placed and self.view is not None:
+            self.layers._settle()
+            if self.view.begin_transform(whole=True):
+                self.hint("Placed as a smart object: size and turn it, then Enter to apply (it stays sharp "
+                          "if you resize it later).")
+        return placed
+
     def _place_as_layer(self, img, name, label):
         d = self.doc
         layer = new_image(d.width, d.height)
@@ -2115,7 +2156,9 @@ class MainWindow(QMainWindow):
     def dropEvent(self, e):
         md = e.mimeData()
         paths = [u.toLocalFile() for u in md.urls() if u.isLocalFile()]
-        if paths:
+        if paths and self.doc is not None and e.modifiers() & Qt.ShiftModifier:
+            self.place_embedded(paths)       # Shift+drop: into the open image as smart objects
+        elif paths:
             self.open_paths(paths)
         elif md.hasImage():
             img = QImage(md.imageData())

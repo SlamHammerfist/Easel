@@ -414,5 +414,140 @@ check(win.save(child3) and os.path.exists(out) and child3.smart_parent is None a
 A.QFileDialog.getSaveFileName = orig_dlg
 A.QMessageBox.question = orig_q
 
+# ---------------------------------------------------------------- Place Embedded
+from PySide6.QtCore import QMimeData, QPoint, QPointF, QUrl
+from PySide6.QtGui import QDropEvent
+from PySide6.QtWidgets import QMenu, QMessageBox as QMB
+
+
+def picture(w, h, path):
+    img = new_image(w, h)
+    pp = QPainter(img)
+    pp.fillRect(0, 0, w, h, QColor("#2a9d8f"))
+    pp.fillRect(0, 0, w // 2, h // 2, QColor("#e76f51"))
+    pp.fillRect(w - 3, h - 3, 3, 3, QColor("#000000"))
+    pp.end()
+    img.save(path)
+    return img
+
+
+big = os.path.join(TMP, "big.png")
+small = os.path.join(TMP, "small.png")
+picture(800, 500, big)
+small_img = picture(40, 30, small)
+dp = Document(400, 240, "#ffffff")
+win.add_document(dp)
+app.processEvents()
+v = win.view
+menus = {m.title(): m for m in win.app_menu.findChildren(QMenu)}
+check(win.act_place in menus["&File"].actions() and win.act_place.isEnabled(), "File → Place Embedded…")
+n = len(dp.layers)
+got = win.place_embedded([big])
+app.processEvents()
+L = dp.layer
+check(len(got) == 1 and got[0] is L and len(dp.layers) == n + 1 and L.name == "big" and L.smart is not None,
+      "it comes in as a smart object named after the file")
+check(L.smart["source"].width() == 800 and L.smart["source"].height() == 500, "with all its pixels kept")
+b = dp.layer_bounds(dp.active)
+check(b is not None and abs(b.width() - 384) <= 1 and abs(b.height() - 240) <= 1 and abs(b.x() - 8) <= 1,
+      "too big: scaled down to fit inside the image, centred, same shape")
+check(dp.history_labels()[0][-1] == "Place Embedded", "as one undo step")
+check(v.xform is not None and v.xform["layer"] == dp.active, "Free Transform starts on it")
+v.cancel_transform()
+app.processEvents()
+check(dp.layer.smart is not None and len(dp.layers) == n + 1, "Esc keeps it where it was placed")
+dp.transform_layer(QTransform.fromTranslate(-200, -120) * QTransform.fromScale(800 / 384, 800 / 384) *
+                   QTransform.fromTranslate(200, 120), "Scale")   # back to its own size, about its centre
+c = arr(dp.layer.image)
+check(tuple(c[118, 198, :3]) == (0xe7, 0x6f, 0x51) and tuple(c[122, 202, :3]) == (0x2a, 0x9d, 0x8f) and
+      tuple(c[118, 202, :3]) == (0x2a, 0x9d, 0x8f),
+      "scaled back up it's drawn from the original, not the shrunk copy (crisp edges)")
+dp.undo()
+dp.undo()
+check(len(dp.layers) == n, "undo takes it away")
+
+# small images come in at their own size, on whole pixels
+win.place_embedded([small])
+v.apply_transform()
+app.processEvents()
+c = arr(dp.layer.image)
+check((c[105:135, 180:220] == arr(small_img)).all() and c[104, 180, 3] == 0 and c[135, 180, 3] == 0,
+      "a small one keeps its size, centred and pixel-sharp")
+dp.undo()
+
+# centred on a selection, but the whole layer is transformed
+path = QPainterPath()
+path.addRect(QRectF(20, 20, 100, 60))
+dp.set_selection(path)
+win.place_embedded([small])
+app.processEvents()
+b = dp.layer_bounds(dp.active)
+check(b == QRect(50, 35, 40, 30), "with a selection it's centred on it")
+check(v.xform is not None and v.xform["sel"] is None and v.xform["src"] == QRectF(b) and dp.has_selection(),
+      "and Free Transform takes all of it (the selection stays)")
+v.cancel_transform()
+dp.set_selection(None)
+
+# several at once; a transform in progress is applied first
+before = len(dp.layers)
+dp.active = 0
+win.act_transform.trigger()
+app.processEvents()
+check(v.xform is not None, "(a transform in progress)")
+got = win.place_embedded([small, big])
+app.processEvents()
+check(len(got) == 2 and len(dp.layers) == before + 2 and [l.name for l in got] == ["small", "big"] and
+      v.xform is not None and v.xform["layer"] == dp.active and dp.layer.name == "big",
+      "several files: each placed, Free Transform on the last")
+v.cancel_transform()
+
+# a layered .ora comes in as it looks; a bad file is reported and skipped
+ora = os.path.join(TMP, "art.ora")
+fileio.save_ora(art_doc(), ora)
+bad = os.path.join(TMP, "bad.png")
+open(bad, "wb").write(b"not a picture")
+warned = []
+orig_w = A.QMessageBox.warning
+A.QMessageBox.warning = staticmethod(lambda *a, **k: warned.append(a[2]))
+before = len(dp.layers)
+got = win.place_embedded([bad, ora])
+v.cancel_transform()
+A.QMessageBox.warning = orig_w
+check(len(got) == 1 and len(dp.layers) == before + 1 and warned and "bad.png" in warned[0],
+      "a file that can't be read is reported and skipped")
+check(dp.layer.name == "art" and (dp.layer.smart["source"].width(), dp.layer.smart["source"].height()) == (200, 120)
+      and dp.layer.smart["source"].pixelColor(50, 40).name() == "#d03030", "a layered .ora comes in flattened")
+
+# the menu item asks for files
+orig_open = A.QFileDialog.getOpenFileNames
+A.QFileDialog.getOpenFileNames = staticmethod(lambda *a, **k: ([small], ""))
+before = len(dp.layers)
+win.act_place.trigger()
+app.processEvents()
+v.cancel_transform()
+check(len(dp.layers) == before + 1 and dp.layer.name == "small", "the menu item asks which files")
+A.QFileDialog.getOpenFileNames = staticmethod(lambda *a, **k: ([], ""))
+win.act_place.trigger()
+check(len(dp.layers) == before + 1, "(nothing chosen: nothing placed)")
+A.QFileDialog.getOpenFileNames = orig_open
+
+
+def drop(paths, mods):
+    md = QMimeData()
+    md.setUrls([QUrl.fromLocalFile(x) for x in paths])
+    ev = QDropEvent(QPointF(10, 10), Qt.CopyAction, md, Qt.LeftButton, mods)
+    win.dropEvent(ev)
+    app.processEvents()
+
+
+before, tabs = len(dp.layers), win.tabs.count()
+drop([small], Qt.ShiftModifier)
+check(len(dp.layers) == before + 1 and dp.layer.smart is not None and win.tabs.count() == tabs,
+      "Shift+drop a file on the window places it")
+v.cancel_transform()
+drop([small], Qt.NoModifier)
+check(win.tabs.count() == tabs + 1 and win.doc.path and win.doc.path.endswith("small.png"),
+      "an ordinary drop still opens it in a tab")
+
 print(f"OK {passed} checks" if not failed else f"{passed}/{passed + failed} passed", flush=True)
 os._exit(1 if failed else 0)

@@ -3026,7 +3026,8 @@ class CanvasView(QAbstractScrollArea):
         vp = self.doc.vpath
         return self.tool in PATH_TOOLS and vp is not None and not pathlib.is_empty(vp)
 
-    def begin_transform(self):
+    def begin_transform(self, whole=False):
+        """Free Transform. `whole`: the whole layer even when there's a selection (straight after Place)."""
         if self.xform is not None:
             return True
         if self.drag is not None:
@@ -3045,7 +3046,7 @@ class CanvasView(QAbstractScrollArea):
             self.tool_hint.emit("The current layer is hidden. Show it to transform it.")
             return False
         base = QImage(doc.target)
-        sel = doc.selection
+        sel = None if whole else doc.selection
         if sel is not None:
             src = doc.selection_bounds()
             piece = new_image(doc.width, doc.height)
